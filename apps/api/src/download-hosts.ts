@@ -5,6 +5,7 @@ import type {
 } from '@muxplorer/shared';
 import { z } from 'zod';
 import { HostDownloadError } from './download-provider';
+import { fetchPage, fichierCheck, parseHostPage, xfsCheck } from './download-pages';
 import { FichierWebsite } from './fichier-website';
 
 type Credentials = DownloadAccount & { secret: string };
@@ -60,6 +61,13 @@ function accountRequired() {
   return new HostDownloadError(
     'Este enlace necesita una cuenta compatible o acceso prémium.',
     'account-required',
+  );
+}
+
+export function freeDownload() {
+  return new HostDownloadError(
+    'Descarga gratuita: resuelve el CAPTCHA o la espera en el navegador.',
+    'captcha',
   );
 }
 
@@ -129,6 +137,7 @@ export class DownloadHosts {
     { secret: string; expires: number; token: Promise<string> }
   >();
   private debridHosts?: { expires: number; domains: Promise<string[]> };
+  private probing = 0;
 
   debridSupports(host: string) {
     if (!this.debridHosts || this.debridHosts.expires < Date.now()) {
@@ -474,6 +483,27 @@ export class DownloadHosts {
     return { name: text.parse(file.name), total: Number(file.size) || 0 };
   }
 
+  /** Detects file host pages (XFileSharing & co.) behind links of hosts without an adapter. */
+  async probe(source: URL, timeout = 8000): Promise<PublicLink | undefined> {
+    if (source.protocol !== 'https:' && source.protocol !== 'http:') return undefined;
+    // Unresolvable hosts hold one of libuv's four DNS threads until they time out, which
+    // would also stall every other lookup (Gopeed included). Probing is best effort.
+    if (this.probing >= 2) return undefined;
+    this.probing++;
+    const page = await fetchPage(source, 256_000, timeout)
+      .catch(() => undefined)
+      .finally(() => this.probing--);
+    if (!page) return undefined;
+    if (page.mitigated) return { status: 'captcha', message: captcha().message };
+    if (!page.html || page.status >= 400) return undefined;
+    const parsed = parseHostPage(page.html);
+    if (parsed.offline) throw missing();
+    if (parsed.challenge) return { status: 'captcha', message: captcha().message };
+    if (!parsed.hoster) return undefined;
+    const free = freeDownload();
+    return { status: free.status, message: free.message, name: parsed.name, total: parsed.total };
+  }
+
   async publicLink(source: URL, host: NativeHost): Promise<PublicLink> {
     if (host === 'nitroflare') {
       const id = source.pathname.match(/^\/view\/([a-z0-9]+)(?:\/|$)/i)?.[1];
@@ -499,41 +529,47 @@ export class DownloadHosts {
     const url = new URL('https://' + hosts[host][0]);
     url.pathname = source.pathname;
     url.search = source.search;
-    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(7000) });
-    if (response.status === 404 || response.status === 410) {
-      await response.body?.cancel();
-      throw missing();
+    const free = freeDownload();
+    if (host === '1fichier') {
+      // Public checker used by JDownloader: confirms name and size without an account.
+      const info = await fichierCheck(url.href).catch(() => undefined);
+      if (info?.offline) throw missing();
+      return { status: free.status, message: free.message, name: info?.name, total: info?.total };
     }
-    if (response.ok && response.headers.get('content-disposition')?.startsWith('attachment')) {
-      await response.body?.cancel();
-      return { link: url.href };
-    }
-    const reader = response.body?.getReader();
-    const decoder = new TextDecoder();
-    let page = '';
-    try {
-      while (reader && page.length < 96_000) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        page += decoder.decode(value, { stream: true });
-      }
-    } finally {
-      await reader?.cancel();
-    }
-    if (
-      /file (?:not found|doesn.t exist|was deleted|has been removed)|fichier introuvable/i.test(
-        page,
+    let target = url;
+    let page = await fetchPage(target);
+    for (let hops = 0; page.redirect && hops < 3; hops++) {
+      const next = new URL(page.redirect);
+      const nextHost = next.hostname.replace(/^www\./, '');
+      if (
+        next.protocol !== 'https:' ||
+        !hosts[host].some((item) => nextHost === item || nextHost.endsWith('.' + item))
       )
-    )
-      throw missing();
-    if (/cf-chl-|g-recaptcha|h-captcha|captcha-container|captcha required/i.test(page))
-      throw captcha();
-    if (
-      /premium (?:users|account) only|only for premium/i.test(page) ||
-      host === '1fichier' ||
-      host === 'terabox'
-    )
-      throw accountRequired();
+        break;
+      target = next;
+      page = await fetchPage(target);
+    }
+    if (page.status === 404 || page.status === 410) throw missing();
+    if (page.attachment && page.status < 300) return { link: target.href };
+    const parsed = page.html ? parseHostPage(page.html) : undefined;
+    if (parsed?.offline) throw missing();
+    if (parsed?.name) {
+      if (parsed.premiumOnly)
+        return {
+          status: 'account-required',
+          message: accountRequired().message,
+          name: parsed.name,
+          total: parsed.total,
+        };
+      return { status: free.status, message: free.message, name: parsed.name, total: parsed.total };
+    }
+    if (host === 'katfile') {
+      const info = await xfsCheck(url.origin, url.href).catch(() => undefined);
+      if (info?.offline) throw missing();
+      if (info) return { status: free.status, message: free.message, total: info.total };
+    }
+    if (page.mitigated || parsed?.challenge) throw captcha();
+    if (parsed?.premiumOnly || host === 'terabox') throw accountRequired();
     throw browserRequired();
   }
 }

@@ -21,7 +21,9 @@ import { Files } from '../src/files';
 import { Paths, relativePath } from '../src/paths';
 import { Processes } from '../src/process';
 import { GopeedDownloadProvider, engineDirectory } from '../src/gopeed';
-import { ProviderError, type EngineTask } from '../src/download-provider';
+import { HostDownloadError, ProviderError, type EngineTask } from '../src/download-provider';
+import { parseHostPage, parseSize } from '../src/download-pages';
+import { finalLink, freeDownload, hostWait, type CaptchaRequest } from '../src/download-free';
 import { DownloadAccounts } from '../src/download-accounts';
 import { DownloadHosts } from '../src/download-hosts';
 import { FichierWebsite } from '../src/fichier-website';
@@ -305,6 +307,9 @@ test('checks new accounts and routes a mixed set of links independently', async 
   const transfers: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: URL | string, init: RequestInit) => {
     const url = new URL(input);
+    // Links of hosts without an adapter are probed once as web pages.
+    if (init.redirect === 'manual' && url.hostname.endsWith('example.org'))
+      return new Response('binary', { headers: { 'Content-Type': 'application/octet-stream' } });
     assert.equal(init.redirect, 'error');
     switch (url.hostname) {
       case 'rapidgator.net':
@@ -409,7 +414,9 @@ test('checks new accounts and routes a mixed set of links independently', async 
   assert.equal(invalid.at(-1)?.status, 'invalid');
   assert.equal((await routing.check(links[0])).name, 'Movie.part1.rar');
   assert.equal((await routing.check(links[1])).name, 'Movie.part2.rar');
-  assert.equal((await routing.check('https://nitroflare.com/view/CHALLENGE')).status, 'captcha');
+  const challenge = await routing.check('https://nitroflare.com/view/CHALLENGE');
+  assert.equal(challenge.status, 'online');
+  assert.match(challenge.message ?? '', /CAPTCHA/);
   assert.equal((await routing.check('https://standalone.example.org/missing')).status, 'offline');
   for (const link of links) await routing.add(link, randomUUID());
   assert.deepEqual(transfers, [
@@ -716,4 +723,459 @@ test('list exposes group and action counts and bulk executes safe batch commands
   page = service.list(0, 30);
   assert.equal(page.counts?.all, 1);
   assert.equal(page.counts?.cancelled, 0);
+});
+
+const xfsPage = (name: string) => `<!doctype html><html><head>
+<title>Download ${name} (104.9 MB) - KatFile</title></head><body>
+<form method="POST"><input type="hidden" name="op" value="download1">
+<input type="hidden" name="fname" value="${name}">
+<div class="cf-turnstile"></div>
+<button name="method_free" value="1">SLOW SPEED DOWNLOAD</button></form></body></html>`;
+const removedPage = `<!doctype html><html><head><title>Download</title></head><body>
+<div class="removed-wrap"><img src="/images/404-remove.png" alt="File has been removed"></div>
+</body></html>`;
+
+test('file host pages expose name, size, removals and anti-bot challenges', () => {
+  assert.deepEqual(parseHostPage(xfsPage('Movie.4K.part16.rar')), {
+    name: 'Movie.4K.part16.rar',
+    total: 109995622,
+    offline: false,
+    challenge: false,
+    hoster: true,
+    premiumOnly: false,
+  });
+  assert.equal(parseHostPage(removedPage).offline, true);
+  assert.equal(parseHostPage('<title>Just a moment...</title><body></body>').challenge, true);
+  const rapid = parseHostPage(
+    '<title>Download file Show - S01E01.mkv | Rapidgator</title>' +
+      '<body>Downloading: Show - S01E01.mkv File size: <strong>1.5 GB</strong></body>',
+  );
+  assert.equal(rapid.name, 'Show - S01E01.mkv');
+  assert.equal(rapid.total, 1610612736);
+  assert.equal(parseSize('700 KB'), 716800);
+  assert.equal(parseHostPage('<title>Blog post</title><body>Hello</body>').name, undefined);
+});
+
+test('free host links are confirmed and wait for a manual CAPTCHA', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mux-download-free-'));
+  const store = new Store(root);
+  t.after(async () => {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const accounts = new DownloadAccounts(store);
+  const routing = new DownloadRouting(
+    new GopeedDownloadProvider('http://gopeed:9999', 'engine-secret'),
+    new MegaDownloads(
+      store,
+      accounts,
+      new DownloadPublication(new Files(new Paths(), new Processes())),
+    ),
+    accounts,
+  );
+  t.mock.method(globalThis, 'fetch', async (input: URL | string, init: RequestInit = {}) => {
+    const url = new URL(input);
+    const html = (body: string) =>
+      new Response(body, { headers: { 'Content-Type': 'text/html ; charset=UTF-8' } });
+    if (url.hostname === 'katfile.com') {
+      assert.match(String(new Headers(init.headers).get('user-agent')), /Mozilla/);
+      if (url.pathname === '/abcdefghijkl') return html(xfsPage('Movie.part16.rar'));
+      return html(removedPage);
+    }
+    if (url.hostname === '1fichier.com') {
+      assert.equal(url.pathname, '/check_links.pl');
+      return new Response('https://1fichier.com/?abc;Movie.mkv;4096\n');
+    }
+    if (url.hostname === 'files.example.net') return html(xfsPage('Other.part1.rar'));
+    throw new Error('Unexpected request: ' + url.href);
+  });
+
+  const kat = await routing.check('https://katfile.com/abcdefghijkl');
+  assert.equal(kat.status, 'online');
+  assert.equal(kat.name, 'Movie.part16.rar');
+  assert.equal(kat.total, 109995622);
+  assert.match(kat.message ?? '', /CAPTCHA/);
+  assert.equal((await routing.check('https://katfile.com/zzzzzzzzzzzz')).status, 'offline');
+  const fichier = await routing.check('https://1fichier.com/?abc');
+  assert.equal(fichier.status, 'online');
+  assert.equal(fichier.total, 4096);
+  assert.equal((await routing.check('https://files.example.net/xyz')).name, 'Other.part1.rar');
+
+  for (const link of ['https://katfile.com/abcdefghijkl', 'https://files.example.net/xyz'])
+    await assert.rejects(
+      routing.add(link, randomUUID()),
+      (error) => error instanceof HostDownloadError && error.manual,
+    );
+  await assert.rejects(
+    routing.add('https://katfile.com/zzzzzzzzzzzz', randomUUID()),
+    (error) => error instanceof HostDownloadError && !error.manual && error.status === 'offline',
+  );
+});
+
+test('manual downloads continue with the final link pasted or sent from the browser', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mux-downloads-manual-'));
+  class IsolatedVolume extends DownloadPublication {
+    override async staging() {
+      return root;
+    }
+    override async cleanPrepared() {}
+  }
+  const files = new IsolatedVolume(new Files(new Paths(), new Processes()));
+  const tasks = new Map<string, EngineTask>();
+  const queued: string[] = [];
+  let blocked = true;
+  const provider = {
+    async info() {
+      return { version: '1.9.3' };
+    },
+    async list() {
+      return [...tasks.values()];
+    },
+    async get(id: string) {
+      return tasks.get(id) ?? null;
+    },
+    async add(url: string, id: string) {
+      if (url.includes('katfile.com') && blocked)
+        throw new HostDownloadError('Descarga gratuita.', 'captcha', true);
+      return this.addManual(url, id);
+    },
+    async addManual(url: string, id: string) {
+      queued.push(url);
+      const task = fixture(id, 'running');
+      tasks.set(task.id, task);
+      return task.id;
+    },
+    async pause() {},
+    async resume() {},
+    async cancel(id: string) {
+      tasks.delete(id);
+    },
+    async remove(id: string) {
+      tasks.delete(id);
+    },
+  };
+  const store = new Store(root);
+  const service = new Downloads(store, files, provider, 'http://engine', 'token');
+  t.after(async () => {
+    await service.onModuleDestroy();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await service.refresh();
+  const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()];
+  await service.add([
+    { id: first, url: 'https://katfile.com/aaaaaaaaaaaa', name: 'Movie.part1.rar' },
+    { id: second, url: 'https://katfile.com/bbbbbbbbbbbb', name: 'Movie.part2.rar' },
+    { id: third, url: 'https://katfile.com/cccccccccccc', name: 'Movie.part3.rar' },
+  ]);
+  const task = service.get(first);
+  assert.equal(task.status, 'manual');
+  assert.equal(task.manual?.url, 'https://katfile.com/aaaaaaaaaaaa');
+  assert.equal(task.manual?.host, 'katfile.com');
+  // Without a server-side flow the download falls back to the browser.
+  assert.equal(task.manual?.state, 'browser');
+  assert.equal(task.manual?.message, 'Descarga gratuita.');
+  assert.deepEqual(task.actions, ['retry', 'remove']);
+  assert.equal(service.list(0, 30).counts?.manual, 1);
+  assert.equal(service.list(0, 30, 'manual').total, 1);
+  assert.equal(service.list(0, 30).groups[0].missing, 3);
+
+  // Adding the same link again reuses the waiting entry.
+  assert.deepEqual(
+    await service.add([{ id: randomUUID(), url: 'https://katfile.com/aaaaaaaaaaaa' }]),
+    { ids: [first] },
+  );
+  await assert.rejects(
+    service.complete(first, 'https://www.katfile.com/aaaaaaaaaaaa/'),
+    /página del proveedor/,
+  );
+  await service.complete(first, 'https://s1.katfile.com/d/token/Movie.part1.rar');
+  await service.refresh();
+  assert.equal(service.get(first).status, 'running');
+  assert.equal(service.get(first).manual, undefined);
+
+  assert.deepEqual(
+    await service.handoff('https://katfile.com/bbbbbbbbbbbb', [
+      'https://s2.katfile.com/d/token/Movie.part2.rar',
+      'https://s2.katfile.com/d/token/Unrelated.zip',
+    ]),
+    { completed: 1, unmatched: 1 },
+  );
+  assert.equal(service.get(second).status, 'running');
+
+  blocked = false;
+  await service.command(third, 'retry');
+  await service.refresh();
+  assert.equal(service.get(third).status, 'running');
+  assert.deepEqual(queued, [
+    'https://s1.katfile.com/d/token/Movie.part1.rar',
+    'https://s2.katfile.com/d/token/Movie.part2.rar',
+    'https://katfile.com/cccccccccccc',
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(store.db.prepare('SELECT data FROM downloads').all()),
+    /katfile\.com\/[abc]{12}/,
+  );
+});
+
+test('free downloads follow XFileSharing forms, solve text CAPTCHA and honour waits', async (t) => {
+  assert.equal(
+    hostWait('<strong>You have to wait 1 hour, 55 minutes, 58 seconds till next download</strong>'),
+    (3600 + 55 * 60 + 58) * 1000,
+  );
+  assert.equal(hostWait('Do not want to wait? <a>Premium</a>'), undefined);
+  assert.equal(
+    finalLink(
+      '<a href="https://katfile.com/?op=payments">Premium</a>' +
+        '<a id="dlink" href="https://s5088.katfile.com:183/d/abcdefghijklmnopqrstuvwx/Movie.part1.rar">Slow</a>',
+      new URL('https://katfile.com/abc'),
+    ),
+    'https://s5088.katfile.com:183/d/abcdefghijklmnopqrstuvwx/Movie.part1.rar',
+  );
+
+  const posts: Record<string, string>[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: URL | string, init: RequestInit = {}) => {
+    const url = new URL(input);
+    assert.equal(url.hostname, 'files.example.net');
+    assert.equal(init.redirect, 'manual');
+    const html = (body: string, cookie?: string) =>
+      new Response(body, {
+        headers: {
+          'Content-Type': 'text/html',
+          ...(cookie ? { 'Set-Cookie': cookie + '; path=/' } : {}),
+        },
+      });
+    if (!init.body) return html(xfsPage('Movie.part1.rar'), 'xfss=session');
+    assert.match(String(new Headers(init.headers).get('cookie')), /xfss=session/);
+    const fields = Object.fromEntries(new URLSearchParams(String(init.body)));
+    posts.push(fields);
+    if (fields.op === 'download1')
+      return html(`<form method="POST" action=""><input type="hidden" name="op" value="download2">
+        <input type="hidden" name="id" value="abc"><input type="hidden" name="rand" value="r1">
+        <input type="hidden" name="device_id" value="">
+        <div style="display:none" class="alert">Script quote: till next download</div>
+        <div><span style="position:absolute;padding-left:40px">3</span><span style="position:absolute;padding-left:4px">7</span><span style="position:absolute;padding-left:22px">1</span></div>
+        <input type="text" name="code"><button name="method_free" value="1">Download</button></form>`);
+    return new Response(null, {
+      status: 302,
+      headers: { Location: 'https://s1.files.example.net/d/token/Movie.part1.rar' },
+    });
+  });
+  const io = {
+    signal: new AbortController().signal,
+    status() {},
+    async captcha(): Promise<string> {
+      throw new Error('No CAPTCHA expected');
+    },
+  };
+  assert.equal(
+    await freeDownload(new URL('https://files.example.net/abc'), io),
+    'https://s1.files.example.net/d/token/Movie.part1.rar',
+  );
+  assert.equal(posts[0].method_free, '1');
+  assert.equal(posts[1].code, '713');
+  assert.equal(posts[1].rand, 'r1');
+  assert.match(posts[1].device_id, /^[0-9a-f-]{36}$/);
+});
+
+test('free downloads ask the browser for widget CAPTCHA tokens on the host origin', async (t) => {
+  const posts: Record<string, string>[] = [];
+  t.mock.method(globalThis, 'fetch', async (_input: URL | string, init: RequestInit = {}) => {
+    const html = (body: string) => new Response(body, { headers: { 'Content-Type': 'text/html' } });
+    if (!init.body)
+      return html(`<form method="POST"><input type="hidden" name="op" value="download2">
+        <input type="hidden" name="id" value="abc">
+        <div class="cf-turnstile" data-sitekey="0x4AAA" data-action="download"></div></form>`);
+    posts.push(Object.fromEntries(new URLSearchParams(String(init.body))));
+    return html('<a href="https://dl.files.example.net/c123456">Click here to download</a>');
+  });
+  const asked: CaptchaRequest[] = [];
+  const link = await freeDownload(new URL('https://files.example.net/abc'), {
+    signal: new AbortController().signal,
+    status() {},
+    async captcha(challenge) {
+      asked.push(challenge);
+      return 'token-1';
+    },
+  });
+  assert.equal(link, 'https://dl.files.example.net/c123456');
+  assert.deepEqual(asked, [
+    {
+      type: 'turnstile',
+      sitekey: '0x4AAA',
+      origin: 'https://files.example.net',
+      action: 'download',
+      cdata: undefined,
+    },
+  ]);
+  assert.equal(posts[0]['cf-turnstile-response'], 'token-1');
+});
+
+test('the queue shows a pending CAPTCHA and continues when it is answered', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mux-downloads-captcha-'));
+  class IsolatedVolume extends DownloadPublication {
+    override async staging() {
+      return root;
+    }
+    override async cleanPrepared() {}
+  }
+  const files = new IsolatedVolume(new Files(new Paths(), new Processes()));
+  const tasks = new Map<string, EngineTask>();
+  const queued: string[] = [];
+  const provider = {
+    async info() {
+      return { version: '1.9.3' };
+    },
+    async list() {
+      return [...tasks.values()];
+    },
+    async get(id: string) {
+      return tasks.get(id) ?? null;
+    },
+    async add(): Promise<string> {
+      throw new HostDownloadError('Descarga gratuita.', 'captcha', true);
+    },
+    async addManual(url: string, id: string) {
+      queued.push(url);
+      const task = fixture(id, 'running');
+      tasks.set(task.id, task);
+      return task.id;
+    },
+    async free(_url: string, io: FreeFlowIOLike) {
+      io.status('Cuenta atrás del proveedor.', Date.now() + 30_000);
+      const token = await io.captcha({
+        type: 'recaptcha',
+        sitekey: 'site-key',
+        origin: 'https://files.example.net',
+      });
+      assert.equal(token, 'token-2');
+      return 'https://s1.files.example.net/d/token/Movie.mkv';
+    },
+    async pause() {},
+    async resume() {},
+    async cancel(id: string) {
+      tasks.delete(id);
+    },
+    async remove(id: string) {
+      tasks.delete(id);
+    },
+  };
+  const store = new Store(root);
+  const service = new Downloads(store, files, provider, 'http://engine', 'token');
+  t.after(async () => {
+    await service.onModuleDestroy();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await service.refresh();
+  const id = randomUUID();
+  await service.add([{ id, url: 'https://files.example.net/abc', name: 'Movie.mkv' }]);
+  let manual = service.get(id).manual;
+  for (let attempt = 0; manual?.state !== 'captcha' && attempt < 50; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    manual = service.get(id).manual;
+  }
+  assert.equal(manual?.state, 'captcha');
+  assert.equal(manual?.captcha?.type, 'recaptcha');
+  assert.equal(manual?.captcha?.sitekey, 'site-key');
+  assert.throws(() => service.answer(id, randomUUID(), 'x'), /ya no está pendiente/);
+  service.answer(id, manual!.captcha!.id, 'token-2');
+  for (let attempt = 0; !queued.length && attempt < 50; attempt++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  await service.refresh();
+  assert.deepEqual(queued, ['https://s1.files.example.net/d/token/Movie.mkv']);
+  assert.equal(service.get(id).status, 'running');
+});
+
+type FreeFlowIOLike = Parameters<typeof freeDownload>[1];
+
+test('the queue runs downloads by priority and order within the active limit', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mux-downloads-queue-'));
+  class IsolatedVolume extends DownloadPublication {
+    override async staging() {
+      return root;
+    }
+    override async cleanPrepared() {}
+  }
+  const files = new IsolatedVolume(new Files(new Paths(), new Processes()));
+  const tasks = new Map<string, EngineTask>();
+  const provider = {
+    async info() {
+      return { version: '1.9.3' };
+    },
+    async list() {
+      return [...tasks.values()].map((task) => ({ ...task }));
+    },
+    async get(id: string) {
+      return tasks.get(id) ?? null;
+    },
+    async add(_url: string, id: string) {
+      const task = fixture(id, 'running');
+      tasks.set(task.id, task);
+      return task.id;
+    },
+    async pause(id: string) {
+      tasks.get(id)!.status = 'paused';
+    },
+    async resume(id: string) {
+      tasks.get(id)!.status = 'running';
+    },
+    async cancel(id: string) {
+      tasks.delete(id);
+    },
+    async remove(id: string) {
+      tasks.delete(id);
+    },
+  };
+  const store = new Store(root);
+  const service = new Downloads(store, files, provider, 'http://engine', 'token');
+  t.after(async () => {
+    await service.onModuleDestroy();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await service.refresh();
+  service.setMaxActive(2);
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await service.add(ids.map((id, index) => ({ id, url: `https://fixture.invalid/${index}.bin` })));
+  await service.refresh();
+  const states = () =>
+    ids.map((id) => (service.get(id).queued ? 'queued' : service.get(id).status));
+  assert.deepEqual(states(), ['running', 'running', 'queued', 'queued']);
+  assert.deepEqual(service.get(ids[2]).actions, ['pause', 'cancel']);
+  assert.deepEqual(
+    service.list(0, 30).groups.map((group) => [group.tasks[0].id, group.position]),
+    ids.map((id, index) => [id, index + 1]),
+  );
+
+  await service.move([ids[3]], 'top');
+  await service.refresh();
+  assert.deepEqual(states(), ['running', 'queued', 'queued', 'running']);
+
+  await service.prioritize([ids[2]], 'high');
+  await service.refresh();
+  assert.deepEqual(states(), ['queued', 'queued', 'running', 'running']);
+  assert.deepEqual(
+    service.list(0, 30).groups.map((group) => group.tasks[0].id),
+    [ids[2], ids[3], ids[0], ids[1]],
+  );
+  // Moving stays within the priority band: the high-priority download remains first.
+  await service.move([ids[1]], 'top');
+  assert.deepEqual(
+    service.list(0, 30).groups.map((group) => group.tasks[0].id),
+    [ids[2], ids[1], ids[3], ids[0]],
+  );
+  await service.move([ids[1]], 'down');
+  assert.deepEqual(
+    service.list(0, 30).groups.map((group) => group.tasks[0].id),
+    [ids[2], ids[3], ids[1], ids[0]],
+  );
+
+  // A user pause takes a queued download out of the scheduler.
+  await service.refresh();
+  await service.command(ids[0], 'pause');
+  await service.refresh();
+  assert.equal(service.get(ids[0]).status, 'paused');
+  assert.equal(service.get(ids[0]).queued, undefined);
+  assert.deepEqual(service.get(ids[0]).actions, ['resume', 'cancel']);
 });

@@ -10,13 +10,19 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type {
   Download,
   DownloadAction,
+  DownloadCaptcha,
+  DownloadManual,
+  DownloadMove,
+  DownloadPriority,
   DownloadBulkResult,
   DownloadCounts,
   DownloadEngine,
   DownloadGroup,
+  DownloadHandoffResult,
   DownloadLinkCheck,
   DownloadsPage,
   DownloadStatus,
@@ -46,7 +52,7 @@ interface RecordData {
   createdAt: string;
   digest: string;
   engineId?: string;
-  phase: 'creating' | 'active' | 'cancelled' | 'completed' | 'rejected';
+  phase: 'creating' | 'active' | 'cancelled' | 'completed' | 'rejected' | 'manual';
   intent?: 'cancel' | 'remove';
   cleaned?: boolean;
   publication?: Publication;
@@ -56,9 +62,30 @@ interface RecordData {
   destination?: Location;
   downloadError?: string;
   expectedParts?: number;
+  /** Queue position (lower first) and priority, applied by the Muxplorer scheduler. */
+  order?: number;
+  priority?: DownloadPriority;
+  /** Paused by the scheduler (not by the user) while waiting for a free slot. */
+  held?: boolean;
+  /** Original host link, kept only while the browser must solve the host's CAPTCHA. */
+  source?: string;
+  accountId?: string;
 }
 
 const creationGrace = 30_000;
+const rank: Record<DownloadPriority, number> = { high: 0, normal: 1, low: 2 };
+const queueStates: DownloadStatus[] = ['pending', 'running', 'paused', 'manual', 'publishing'];
+export const defaultMaxActive = 3;
+const captchaTimeout = 10 * 60_000;
+
+interface FreeJob {
+  controller: AbortController;
+  host: string;
+  state: DownloadManual['state'];
+  message?: string;
+  until?: number;
+  captcha?: DownloadCaptcha & { answer(value: string): void };
+}
 const digest = (url: string, accountId?: string) =>
   createHash('sha256')
     .update(accountId ? JSON.stringify([url, accountId]) : url)
@@ -66,7 +93,27 @@ const digest = (url: string, accountId?: string) =>
 const sameLocation = (a: Location, b: Location) => a.root === b.root && a.path === b.path;
 const activeStates: DownloadStatus[] = ['pending', 'running', 'publishing'];
 const issueStates: DownloadStatus[] = ['failed', 'missing', 'publication-failed'];
-export type DownloadFilter = 'all' | 'active' | 'paused' | 'issues' | 'completed' | 'cancelled';
+export type DownloadFilter =
+  'all' | 'active' | 'paused' | 'issues' | 'manual' | 'completed' | 'cancelled';
+
+function sameLink(a: string, b: string) {
+  const left = URL.parse(a);
+  const right = URL.parse(b);
+  if (!left || !right) return false;
+  const host = (url: URL) => url.hostname.replace(/^www\./, '');
+  const path = (url: URL) => url.pathname.replace(/\/+$/, '');
+  return host(left) === host(right) && path(left) === path(right) && left.search === right.search;
+}
+
+function linkName(url: string) {
+  try {
+    return decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '')
+      .normalize('NFC')
+      .toLowerCase();
+  } catch {
+    return '';
+  }
+}
 
 function resolvedName(task?: EngineTask) {
   const resource = task?.resource;
@@ -90,6 +137,8 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
   private queue: Promise<unknown> = Promise.resolve();
   private publication?: Promise<void>;
   private publishingId?: string;
+  private readonly jobs = new Map<string, FreeJob>();
+  private readonly hostChains = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly store: Store,
@@ -98,9 +147,12 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly engineUrl = config.GOPEED_URL,
     @Optional() private readonly token = config.GOPEED_API_TOKEN,
   ) {
+    let order = 0;
     for (const { data } of store.db.prepare('SELECT data FROM downloads ORDER BY rowid').all()) {
       const record = JSON.parse(String(data)) as RecordData;
-      this.records.set(record.id, record);
+      // Records from earlier versions keep their arrival order.
+      order = Math.max(order + 1, record.order ?? 0);
+      this.records.set(record.id, { ...record, order: record.order ?? order });
     }
     this.engine = engineUrl
       ? { status: 'connecting' }
@@ -116,6 +168,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy() {
     this.stopped = true;
+    for (const job of this.jobs.values()) job.controller.abort();
     clearTimeout(this.timer);
     await this.queue;
     await this.publication;
@@ -149,7 +202,248 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     this.records.set(record.id, record);
   }
 
+  // --- Free downloads (server-side host flow, JDownloader style) ---
+
+  private stopJob(id: string) {
+    this.jobs.get(id)?.controller.abort();
+    this.jobs.delete(id);
+  }
+
+  private startJob(record: RecordData) {
+    if (!this.provider.free || !record.source || this.jobs.has(record.id) || this.stopped) return;
+    const source = record.source;
+    const host = URL.parse(source)?.hostname.replace(/^www\./, '') ?? '';
+    const job: FreeJob = {
+      controller: new AbortController(),
+      host,
+      state: 'working',
+      message: 'En cola: el proveedor solo admite una descarga gratuita a la vez.',
+    };
+    this.jobs.set(record.id, job);
+    const signal = job.controller.signal;
+    const current = () => this.jobs.get(record.id) === job && !signal.aborted;
+    const run = async () => {
+      if (!current()) return;
+      job.message = 'Abriendo la página del proveedor…';
+      try {
+        const link = await this.provider.free!(
+          source,
+          {
+            signal,
+            status: (message, until) => {
+              job.state = 'working';
+              job.message = message;
+              job.until = until;
+              job.captcha = undefined;
+            },
+            captcha: (challenge) =>
+              new Promise<string>((resolve, reject) => {
+                const timer = setTimeout(
+                  () => reject(new HostDownloadError('El CAPTCHA no se resolvió a tiempo.')),
+                  captchaTimeout,
+                );
+                signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+                job.state = 'captcha';
+                job.until = undefined;
+                job.captcha = {
+                  ...challenge,
+                  id: randomUUID(),
+                  expires: new Date(Date.now() + captchaTimeout).toISOString(),
+                  answer: (value) => {
+                    clearTimeout(timer);
+                    job.state = 'working';
+                    job.captcha = undefined;
+                    job.message = 'CAPTCHA recibido. Continuando…';
+                    resolve(value);
+                  },
+                };
+              }),
+          },
+          record.name,
+        );
+        if (!current()) return;
+        await this.serial(async () => {
+          const fresh = this.records.get(record.id);
+          if (!current() || !fresh || fresh.phase !== 'manual' || fresh.intent) return;
+          await this.completeManual(fresh, link);
+          this.jobs.delete(record.id);
+        });
+        // Let the host see the transfer start before asking for the next free link.
+        await new Promise((resolve) => setTimeout(resolve, 5000).unref());
+      } catch (error) {
+        if (!current()) return;
+        const fresh = this.records.get(record.id);
+        if (error instanceof HostDownloadError && error.status === 'offline' && fresh) {
+          this.jobs.delete(record.id);
+          this.save({
+            ...fresh,
+            phase: 'rejected',
+            downloadError: error.message,
+            source: undefined,
+          });
+          return;
+        }
+        job.state = 'browser';
+        job.until = undefined;
+        job.captcha = undefined;
+        job.message =
+          error instanceof HostDownloadError || error instanceof ConflictException
+            ? error.message
+            : 'No se pudo completar la descarga gratuita automáticamente.';
+        diagnostic('downloads.free_failed', { id: record.id });
+      }
+    };
+    const chain = (this.hostChains.get(host) ?? Promise.resolve()).then(run, run);
+    this.hostChains.set(host, chain);
+    void chain.finally(() => {
+      if (this.hostChains.get(host) === chain) this.hostChains.delete(host);
+    });
+  }
+
+  // --- Queue order, priorities and concurrency ---
+
+  private nextOrder() {
+    let max = 0;
+    for (const record of this.records.values()) max = Math.max(max, record.order ?? 0);
+    return max + 1;
+  }
+
+  private compare(a: RecordData, b: RecordData) {
+    return (
+      rank[a.priority ?? 'normal'] - rank[b.priority ?? 'normal'] || (a.order ?? 0) - (b.order ?? 0)
+    );
+  }
+
+  maxActive() {
+    const saved = Number(this.store.get('downloadMaxActive'));
+    return Number.isInteger(saved) && saved >= 1 && saved <= 10 ? saved : defaultMaxActive;
+  }
+
+  setMaxActive(value: number) {
+    this.store.set('downloadMaxActive', String(value));
+    if (!this.stopped) void this.refresh();
+    return value;
+  }
+
+  /** Runs the first downloads by priority and order; the rest wait paused in Gopeed. */
+  private async balance() {
+    const limit = this.maxActive();
+    const queue = [...this.records.values()]
+      .filter((record) => {
+        const task = this.tasks.get(record.id);
+        return (
+          record.phase === 'active' &&
+          !record.intent &&
+          !record.publication &&
+          record.id !== this.publishingId &&
+          !!task &&
+          (['pending', 'running'].includes(task.status) ||
+            (task.status === 'paused' && !!record.held))
+        );
+      })
+      .sort((a, b) => this.compare(a, b));
+    for (const [index, initial] of queue.entries()) {
+      const task = this.tasks.get(initial.id)!;
+      const record = this.records.get(initial.id)!;
+      try {
+        if (index < limit) {
+          if (!record.held) continue;
+          if (task.status === 'paused') await this.provider.resume(task.id);
+          task.status = 'pending';
+          this.save({ ...record, held: false });
+        } else if (task.status !== 'paused') {
+          await this.provider.pause(task.id);
+          task.status = 'paused';
+          if (!record.held) this.save({ ...record, held: true });
+        } else if (!record.held) this.save({ ...record, held: true });
+      } catch {
+        diagnostic('downloads.schedule_retry', { id: record.id });
+      }
+    }
+  }
+
+  /** Pending downloads grouped like the list (multipart packages move together). */
+  private queueUnits() {
+    const units = new Map<string, RecordData[]>();
+    for (const record of this.records.values()) {
+      if (record.intent) continue;
+      const view = this.view(record);
+      if (!queueStates.includes(view.status)) continue;
+      const key = view.multipart
+        ? JSON.stringify([view.destination ?? defaultDownloadDestination, view.multipart.key])
+        : view.id;
+      units.set(key, [...(units.get(key) ?? []), record]);
+    }
+    const head = (unit: RecordData[]) => [...unit].sort((a, b) => this.compare(a, b))[0];
+    return [...units.values()].sort((a, b) => this.compare(head(a), head(b)));
+  }
+
+  /** Moves a download (or its whole package) within its priority band. */
+  move(ids: string[], to: DownloadMove) {
+    return this.serial(async () => {
+      const units = this.queueUnits();
+      const index = units.findIndex((unit) => unit.some((record) => ids.includes(record.id)));
+      if (index < 0) throw new ConflictException('La descarga ya no está en la cola.');
+      const [unit] = units.splice(index, 1);
+      const band = (item: RecordData[]) =>
+        Math.min(...item.map((record) => rank[record.priority ?? 'normal']));
+      const same = units
+        .map((item, position) => ({ item, position }))
+        .filter(({ item }) => band(item) === band(unit))
+        .map(({ position }) => position);
+      const before = same.filter((position) => position < index);
+      const after = same.filter((position) => position >= index);
+      const target =
+        to === 'top'
+          ? (same[0] ?? index)
+          : to === 'bottom'
+            ? same.length
+              ? same[same.length - 1] + 1
+              : index
+            : to === 'up'
+              ? (before.at(-1) ?? index)
+              : after.length
+                ? after[0] + 1
+                : index;
+      units.splice(target, 0, unit);
+      let order = 1;
+      for (const item of units)
+        for (const record of [...item].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)))
+          this.save({ ...this.records.get(record.id)!, order: order++ });
+      // History keeps its own (higher) numbers; new downloads still go last.
+      return { ok: true };
+    }).finally(() => {
+      if (!this.stopped) void this.refresh();
+    });
+  }
+
+  prioritize(ids: string[], priority: DownloadPriority) {
+    return this.serial(async () => {
+      let changed = 0;
+      for (const id of new Set(ids)) {
+        const record = this.records.get(id);
+        if (!record || record.intent === 'remove') continue;
+        this.save({ ...record, priority });
+        changed++;
+      }
+      if (!changed) throw new NotFoundException('Descarga no encontrada.');
+      return { ok: true };
+    }).finally(() => {
+      if (!this.stopped) void this.refresh();
+    });
+  }
+
+  /** Answers the CAPTCHA that a free download is waiting for. */
+  answer(id: string, captchaId: string, value: string) {
+    const job = this.jobs.get(id);
+    if (!job?.captcha || job.captcha.id !== captchaId)
+      throw new ConflictException('Ese CAPTCHA ya no está pendiente. Actualiza la lista.');
+    job.captcha.answer(value);
+    return { ok: true };
+  }
+
   private forget(id: string) {
+    this.stopJob(id);
     this.store.db.prepare('DELETE FROM downloads WHERE id=?').run(id);
     this.records.delete(id);
     this.tasks.delete(id);
@@ -216,6 +510,10 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
               this.save({ ...record, engineId: task.id, phase: 'active', name });
           }
         }
+
+        await this.balance();
+        for (const record of [...this.records.values()].sort((a, b) => this.compare(a, b)))
+          if (record.phase === 'manual' && !record.intent) this.startJob(record);
 
         // Release the engine snapshot before copying potentially large media.
         this.startPublication();
@@ -339,6 +637,8 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
         ...record,
         phase: record.intent === 'cancel' ? 'cancelled' : record.phase,
         intent: undefined,
+        source: undefined,
+        accountId: undefined,
         cleaned: true,
       });
   }
@@ -391,10 +691,38 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       speed: task?.status === 'running' && this.engine.status === 'connected' ? task.speed : 0,
       actions: [],
       destination: record.destination,
+      priority: record.priority ?? 'normal',
     };
     const part = downloadPart(record.name ?? '') ?? downloadPart(result.name);
     if (part)
       result.multipart = { ...part, expected: Math.max(part.part, record.expectedParts ?? 0) };
+    if (record.phase === 'manual' && !record.intent) {
+      result.status = 'manual';
+      const source = URL.parse(record.source ?? '');
+      const job = this.jobs.get(record.id);
+      if (source) {
+        const captcha = job?.captcha;
+        result.manual = {
+          url: source.href,
+          host: source.hostname.replace(/^www\./, ''),
+          state: job?.state ?? (this.provider.free ? 'working' : 'browser'),
+          message: job?.message ?? record.downloadError,
+          until: job?.until ? new Date(job.until).toISOString() : undefined,
+          captcha: captcha && {
+            id: captcha.id,
+            type: captcha.type,
+            origin: captcha.origin,
+            sitekey: captcha.sitekey,
+            action: captcha.action,
+            cdata: captcha.cdata,
+            image: captcha.image,
+            expires: captcha.expires,
+          },
+        };
+      }
+      result.actions.push('retry', 'remove');
+      return result;
+    }
     if (record.phase === 'completed' && record.publication) {
       result.status = 'completed';
       result.name = record.publication.target;
@@ -430,10 +758,17 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
           'Gopeed no confirmó el alta. Puedes retirar esta entrada y volver a añadir el enlace.';
       }
     }
+    const held = !!record.held && task?.status === 'paused' && result.status === 'paused';
+    if (held) {
+      result.status = 'pending';
+      result.queued = true;
+    }
     if (record.id !== this.publishingId && result.status !== 'publishing') {
       if (this.engine.status === 'connected' && !record.intent) {
+        if (held) result.actions.push('pause');
         if (task && ['running', 'pending'].includes(task.status)) result.actions.push('pause');
-        if (task && ['paused', 'failed'].includes(task.status)) result.actions.push('resume');
+        if (task && !held && ['paused', 'failed'].includes(task.status))
+          result.actions.push('resume');
         if (record.publicationError) result.actions.push('publish');
       }
       if (
@@ -464,7 +799,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       (target === 'active'
         ? activeStates.includes(task.status)
         : target === 'issues'
-          ? issueStates.includes(task.status)
+          ? issueStates.includes(task.status) || task.status === 'manual'
           : task.status === target);
     const matches = (task: Download) =>
       (task.name.toLocaleLowerCase('es').includes(search) ||
@@ -484,7 +819,20 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       group.tasks.push(task);
       if (part) group.expected = Math.max(group.expected ?? 0, part.expected);
     }
-    const allGroups = [...groups.values()];
+    // Pending work first, in queue order; then history, newest first (stable sort).
+    const recordOf = (task: Download) => this.records.get(task.id)!;
+    const pending = (group: DownloadGroup) =>
+      group.tasks.some((task) => queueStates.includes(task.status));
+    const head = (group: DownloadGroup) =>
+      group.tasks.map(recordOf).sort((a, b) => this.compare(a, b))[0];
+    const allGroups = [...groups.values()].sort((a, b) => {
+      const left = pending(a);
+      const right = pending(b);
+      if (left !== right) return left ? -1 : 1;
+      return left ? this.compare(head(a), head(b)) : 0;
+    });
+    let position = 0;
+    for (const group of allGroups) if (pending(group)) group.position = ++position;
     const counts: DownloadCounts = {
       all: allGroups.length,
       active: allGroups.filter((group) => group.tasks.some((t) => matchesFilter(t, 'active')))
@@ -496,6 +844,8 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       completed: allGroups.filter((group) => group.tasks.some((t) => matchesFilter(t, 'completed')))
         .length,
       cancelled: allGroups.filter((group) => group.tasks.some((t) => matchesFilter(t, 'cancelled')))
+        .length,
+      manual: allGroups.filter((group) => group.tasks.some((t) => matchesFilter(t, 'manual')))
         .length,
       pausable: tasks.filter((task) => task.actions.includes('pause')).length,
       resumable: tasks.filter((task) => task.actions.includes('resume')).length,
@@ -512,7 +862,12 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       group.tasks.sort((a, b) => a.multipart!.part - b.multipart!.part);
       const parts = new Set(
         group.tasks
-          .filter((task) => task.status !== 'cancelled' && !issueStates.includes(task.status))
+          .filter(
+            (task) =>
+              task.status !== 'cancelled' &&
+              task.status !== 'manual' &&
+              !issueStates.includes(task.status),
+          )
           .map((task) => task.multipart!.part),
       );
       group.missing = group.expected - parts.size;
@@ -607,6 +962,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       const canReuse = (record: RecordData) =>
         !record.intent &&
         (record.phase === 'creating' ||
+          record.phase === 'manual' ||
           (record.phase === 'active' && !issueStates.includes(this.view(record).status)));
       const candidates = new Map<string, string>();
       for (const record of this.records.values()) {
@@ -642,6 +998,8 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
           destination,
           name: name ?? nameFromLink(url),
           expectedParts,
+          order: this.nextOrder(),
+          priority: 'normal',
         };
         try {
           await this.files.createStage(id);
@@ -658,7 +1016,18 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
           this.save(record);
           candidates.set(key, id);
         } catch (error) {
-          if (
+          if (error instanceof HostDownloadError && error.manual) {
+            record = {
+              ...record,
+              phase: 'manual',
+              source: url,
+              accountId,
+              downloadError: error.message,
+            };
+            this.save(record);
+            this.startJob(record);
+            candidates.set(key, id);
+          } else if (
             error instanceof HostDownloadError ||
             error instanceof BadRequestException ||
             (error instanceof ProviderError && ['rejected', 'auth'].includes(error.kind))
@@ -676,13 +1045,48 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
   private async applyCommand(record: RecordData, action: DownloadAction) {
     const id = record.id;
     if (this.publishingId === id) throw new ConflictException('La publicación está en curso.');
-    if (action === 'publish') {
+    if (action === 'retry') {
+      this.requireEngine();
+      if (record.phase !== 'manual' || !record.source || record.intent)
+        throw new ConflictException('La descarga no espera una resolución manual.');
+      this.stopJob(id);
+      try {
+        const engineId = await this.provider.add(record.source, id, record.accountId);
+        this.save({
+          ...record,
+          engineId,
+          phase: 'active',
+          downloadError: undefined,
+          source: undefined,
+          accountId: undefined,
+        });
+      } catch (error) {
+        if (error instanceof HostDownloadError) {
+          if (error.status === 'offline') {
+            this.save({ ...record, phase: 'rejected', downloadError: error.message });
+            throw new ConflictException(error.message);
+          }
+          const next = { ...record, downloadError: error.message };
+          this.save(next);
+          if (error.manual) this.startJob(next);
+          else throw new ConflictException(error.message);
+        }
+        throw new ServiceUnavailableException(
+          error instanceof ProviderError ? error.message : 'Gopeed no confirmó la acción.',
+        );
+      }
+    } else if (action === 'publish') {
       this.requireEngine();
       if (!record.publicationError)
         throw new ConflictException('No hay una publicación pendiente de reintento.');
       this.save({ ...record, publicationError: undefined });
       this.startPublication();
     } else if (action === 'cancel' || action === 'remove') {
+      if (record.phase === 'manual') {
+        this.stopJob(id);
+        this.save({ ...record, intent: action });
+        return;
+      }
       if (
         action === 'cancel' &&
         (record.phase === 'completed' || this.tasks.get(id)?.status === 'done')
@@ -703,6 +1107,11 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     } else {
       this.requireEngine();
       const task = this.tasks.get(id);
+      // A queued download is already paused in Gopeed; it only leaves the queue.
+      if (action === 'pause' && record.held && task?.status === 'paused') {
+        this.save({ ...record, held: false });
+        return;
+      }
       const allowed = action === 'pause' ? ['running', 'pending'] : ['paused', 'failed'];
       if (!task || !allowed.includes(task.status) || record.intent || record.phase !== 'active')
         throw new ConflictException('La tarea no admite esta acción en su estado actual.');
@@ -725,6 +1134,94 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  private async completeManual(record: RecordData, url: string) {
+    const target = URL.parse(url);
+    if (
+      !target ||
+      !['http:', 'https:'].includes(target.protocol) ||
+      target.username ||
+      target.password
+    )
+      throw new BadRequestException('Introduce el enlace final HTTP o HTTPS de la descarga.');
+    if (record.source && sameLink(record.source, target.href))
+      throw new BadRequestException(
+        'Ese es el enlace de la página del proveedor. Pega el enlace final que aparece tras resolver el CAPTCHA.',
+      );
+    try {
+      const engineId = await (this.provider.addManual ?? this.provider.add).call(
+        this.provider,
+        target.href,
+        record.id,
+      );
+      this.save({
+        ...record,
+        engineId,
+        phase: 'active',
+        downloadError: undefined,
+        source: undefined,
+        accountId: undefined,
+      });
+    } catch (error) {
+      throw new ConflictException(
+        error instanceof HostDownloadError || error instanceof ProviderError
+          ? error.message
+          : 'Gopeed no aceptó el enlace final.',
+      );
+    }
+  }
+
+  /** Continues a download that waits for the browser with the link obtained there. */
+  complete(id: string, url: string) {
+    return this.serial(async () => {
+      this.requireEngine();
+      const record = this.row(id);
+      if (record.phase !== 'manual' || record.intent)
+        throw new ConflictException('La descarga no espera una resolución manual.');
+      await this.completeManual(record, url);
+      this.stopJob(id);
+      return { ok: true };
+    }).finally(() => {
+      if (!this.stopped) void this.refresh();
+    });
+  }
+
+  /**
+   * Receives the links that the bookmarklet found on a host page and assigns them to the
+   * downloads waiting for that page, by file name or by the page itself.
+   */
+  handoff(page: string | undefined, links: string[]): Promise<DownloadHandoffResult> {
+    return this.serial(async () => {
+      this.requireEngine();
+      const waiting = [...this.records.values()].filter(
+        (record) => record.phase === 'manual' && !record.intent && record.source,
+      );
+      const used = new Set<string>();
+      let completed = 0;
+      for (const record of waiting) {
+        const name = (record.name ?? '').normalize('NFC').toLowerCase();
+        const available = links.filter((link) => !used.has(link));
+        const byName = name ? available.find((link) => linkName(link) === name) : undefined;
+        const byPage =
+          page && sameLink(record.source!, page) && available.length === 1
+            ? available[0]
+            : undefined;
+        const link = byName ?? byPage;
+        if (!link) continue;
+        try {
+          await this.completeManual(record, link);
+          this.stopJob(record.id);
+          used.add(link);
+          completed++;
+        } catch {
+          // Leave the record waiting; the queue still shows its reason.
+        }
+      }
+      return { completed, unmatched: links.length - used.size };
+    }).finally(() => {
+      if (!this.stopped) void this.refresh();
+    });
+  }
+
   bulk(
     request:
       | { scope: 'all'; action: 'pause' | 'resume' | 'clear-finished' }
@@ -733,7 +1230,8 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     return this.serial(async () => {
       if (
         (request.scope === 'all' && request.action !== 'clear-finished') ||
-        (request.scope === 'ids' && ['pause', 'resume', 'publish'].includes(request.action))
+        (request.scope === 'ids' &&
+          ['pause', 'resume', 'publish', 'retry'].includes(request.action))
       )
         this.requireEngine();
 

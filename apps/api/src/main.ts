@@ -66,6 +66,8 @@ async function bootstrap() {
           imgSrc: ["'self'", 'data:'],
           connectSrc: ["'self'"],
           objectSrc: ["'none'"],
+          // File host pages are framed to solve CAPTCHA (with the browser extension).
+          frameSrc: ["'self'", 'https:', 'http:'],
           frameAncestors: ["'none'"],
           upgradeInsecureRequests: null,
         },

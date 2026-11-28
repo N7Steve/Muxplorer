@@ -19,7 +19,7 @@ import { Tracks, EditableTrack } from './tracks';
 import { orderAudio } from './audio-order';
 import { sourceColor } from './source-color';
 import { MediaInfoState, MediaInfoView } from './mediainfo';
-import { DownloadsView } from './downloads';
+import { DownloadsView, HANDOFF_PARAM } from './downloads';
 type Dialog =
   | 'mkdir'
   | 'rename'
@@ -177,12 +177,19 @@ export class AppComponent {
       this.configured.set(session.configured);
       this.authenticated.set(session.authenticated);
       this.adminName.set(session.username ?? '');
-      if (session.authenticated) await this.api.connect();
+      if (session.authenticated) {
+        this.openHandoff();
+        await this.api.connect();
+      }
     } catch (error) {
       this.error.set(this.message(error));
     } finally {
       this.starting.set(false);
     }
+  }
+  /** Links sent by the "Enviar a Muxplorer" bookmarklet open the download manager. */
+  private openHandoff() {
+    if (new URLSearchParams(location.search).has(HANDOFF_PARAM)) this.showDownloads(true);
   }
   private message(error: unknown) {
     return error instanceof Error ? error.message : String(error);
@@ -200,6 +207,7 @@ export class AppComponent {
       this.username = '';
       this.configured.set(true);
       this.authenticated.set(true);
+      this.openHandoff();
       await this.api.connect();
     } catch (error) {
       this.error.set(this.message(error));

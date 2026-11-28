@@ -1,5 +1,12 @@
 # Cambios
 
+## 0.7.0
+
+- Cola con orden y prioridades: cada descarga o paquete se puede subir, bajar, llevar al principio o al final y marcar con prioridad alta, normal o baja. Muxplorer decide cuántas descargas corren a la vez (configurable en Ajustes) y deja el resto «En cola».
+- Descargas gratuitas como JDownloader: el servidor sigue los pasos del alojamiento (formularios, cuenta atrás, esperas entre descargas y límites) y pide el enlace final desde su propia IP. Los CAPTCHA de texto de XFileSharing se resuelven solos y los de imagen se muestran en la descarga.
+- Extensión de Chrome (`apps/extension`) para resolver reCAPTCHA, hCaptcha y Turnstile dentro de Muxplorer sobre el dominio real del alojamiento. Si el servidor no puede continuar, la descarga se completa en el navegador y el enlace final vuelve a Muxplorer (extensión, marcador «Enviar a Muxplorer» o pegándolo).
+- El comprobador lee nombre y tamaño de las páginas de alojamientos (KatFile, Rapidgator, 1fichier sin cuenta y sitios XFileSharing), detecta archivos borrados y ya no marca como «Sin confirmar» los enlaces que solo necesitan CAPTCHA.
+
 ## 0.6.1
 
 - Marca como dudosos los enlaces con tamaño sin confirmar, archivos sin extensión y posibles páginas web. Los enlaces dudosos se pueden seleccionar manualmente.

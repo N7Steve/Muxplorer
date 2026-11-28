@@ -56,6 +56,10 @@ import {
   EyeOff,
   Package,
   Server,
+  Puzzle,
+  ArrowDown,
+  ChevronsUp,
+  ChevronsDown,
 } from 'lucide-angular';
 const icons = {
   Folder,
@@ -113,6 +117,10 @@ const icons = {
   EyeOff,
   Package,
   Server,
+  Puzzle,
+  ArrowDown,
+  ChevronsUp,
+  ChevronsDown,
 };
 @Component({
   selector: 'mx-icon',

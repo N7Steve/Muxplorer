@@ -1,4 +1,5 @@
 import type { DownloadLinkCheck, DownloadLinkStatus } from '@muxplorer/shared';
+import type { FreeFlowIO } from './download-free';
 
 export interface DownloadResource {
   name: string;
@@ -25,6 +26,10 @@ export interface DownloadProvider {
   get(id: string): Promise<EngineTask | null>;
   validate?(url: string, accountId?: string): void;
   add(url: string, id: string, accountId?: string): Promise<string>;
+  /** Queues a final link obtained in the browser, without host resolution. */
+  addManual?(url: string, id: string): Promise<string>;
+  /** Runs the host's free-download flow on the server and returns the final link. */
+  free?(url: string, io: FreeFlowIO, name?: string): Promise<string>;
   resolve?(url: string, accountId?: string): Promise<DownloadResource>;
   check?(url: string, accountId?: string): Promise<DownloadLinkCheck>;
   pause(id: string): Promise<void>;
@@ -38,6 +43,8 @@ export class HostDownloadError extends Error {
   constructor(
     message: string,
     readonly status: Exclude<DownloadLinkStatus, 'online' | 'warning'> = 'unknown',
+    /** The browser can still complete the download (CAPTCHA, wait, free mode). */
+    readonly manual = false,
   ) {
     super(message);
   }

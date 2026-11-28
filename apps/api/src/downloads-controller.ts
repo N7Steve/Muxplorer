@@ -54,11 +54,27 @@ const pagination = z
   .object({
     page: z.coerce.number().int().min(0).max(1_000_000).default(0),
     limit: z.coerce.number().int().min(1).max(100).default(30),
-    filter: z.enum(['all', 'active', 'paused', 'issues', 'completed', 'cancelled']).default('all'),
+    filter: z
+      .enum(['all', 'active', 'paused', 'issues', 'manual', 'completed', 'cancelled'])
+      .default('all'),
     query: z.string().trim().max(240).default(''),
   })
   .strict();
-const action = z.enum(['pause', 'resume', 'cancel', 'remove', 'publish']);
+const action = z.enum(['pause', 'resume', 'cancel', 'remove', 'publish', 'retry']);
+const webLink = z
+  .string()
+  .trim()
+  .max(4096)
+  .refine((value) => {
+    const parsed = URL.parse(value);
+    return (
+      !!parsed &&
+      ['http:', 'https:'].includes(parsed.protocol) &&
+      !parsed.username &&
+      !parsed.password &&
+      !/[\x00-\x20\x7f]/.test(value)
+    );
+  }, 'Introduce un enlace HTTP o HTTPS válido.');
 const bulk = z.discriminatedUnion('scope', [
   z.strictObject({
     scope: z.literal('all'),
@@ -146,17 +162,61 @@ export class DownloadsController {
     return this.downloads.check(source.url, source.accountId);
   }
 
+  @Post('handoff') handoff(@Body() body: unknown) {
+    const { page, links } = parse(
+      z.strictObject({
+        page: webLink.optional(),
+        links: z.array(webLink).max(50),
+      }),
+      body,
+    );
+    return this.downloads.handoff(page, links);
+  }
+
+  @Post('order') order(@Body() body: unknown) {
+    const { ids, move } = parse(
+      z.strictObject({
+        ids: z.array(id).min(1).max(500),
+        move: z.enum(['top', 'up', 'down', 'bottom']),
+      }),
+      body,
+    );
+    return this.downloads.move(ids, move);
+  }
+
+  @Post('priority') priority(@Body() body: unknown) {
+    const { ids, priority } = parse(
+      z.strictObject({
+        ids: z.array(id).min(1).max(500),
+        priority: z.enum(['high', 'normal', 'low']),
+      }),
+      body,
+    );
+    return this.downloads.prioritize(ids, priority);
+  }
+
   @Post('bulk') bulk(@Body() body: unknown) {
     return this.downloads.bulk(parse(bulk, body));
   }
 
   @Get('settings') settings() {
-    return { destination: this.downloads.destination(), accounts: this.accounts.list() };
+    return {
+      destination: this.downloads.destination(),
+      maxActive: this.downloads.maxActive(),
+      accounts: this.accounts.list(),
+    };
   }
 
   @Post('settings') async setSettings(@Body() body: unknown) {
-    const { destination } = parse(z.strictObject({ destination: location }), body);
-    await this.downloads.setDestination(destination);
+    const { destination, maxActive } = parse(
+      z.strictObject({
+        destination: location.optional(),
+        maxActive: z.number().int().min(1).max(10).optional(),
+      }),
+      body,
+    );
+    if (destination) await this.downloads.setDestination(destination);
+    if (maxActive) this.downloads.setMaxActive(maxActive);
     return this.settings();
   }
 
@@ -178,6 +238,21 @@ export class DownloadsController {
 
   @Get(':id/location') location(@Param('id') value: string) {
     return this.downloads.result(parse(id, value));
+  }
+
+  @Post(':id/captcha') captcha(@Param('id') value: string, @Body() body: unknown) {
+    const { captchaId, answer } = parse(
+      z.strictObject({ captchaId: id, answer: z.string().trim().min(1).max(8192) }),
+      body,
+    );
+    return this.downloads.answer(parse(id, value), captchaId, answer);
+  }
+
+  @Post(':id/complete') complete(@Param('id') value: string, @Body() body: unknown) {
+    return this.downloads.complete(
+      parse(id, value),
+      parse(z.strictObject({ url: webLink }), body).url,
+    );
   }
 
   @Post(':id/:action') command(@Param('id') value: string, @Param('action') operation: string) {

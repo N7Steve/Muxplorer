@@ -28,8 +28,10 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   await accountDialog.getByLabel('Nombre de la cuenta').fill('Cuenta de prueba');
   await accountDialog.getByLabel('Clave API', { exact: true }).fill('fixture-secret-account');
   await accountDialog.getByRole('button', { name: 'Guardar cuenta' }).click();
+  // Saving verifies the key against the real 1fichier API, which may throttle (7 s timeout).
   await expect(page.getByRole('list', { name: 'Cuentas guardadas' })).toContainText(
     'Cuenta de prueba',
+    { timeout: 15_000 },
   );
   await page.getByRole('button', { name: 'Editar Cuenta de prueba' }).click();
   await expect(page.getByRole('dialog').getByRole('textbox', { name: /Clave API/ })).toHaveValue(
@@ -116,6 +118,8 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   const slow = page.getByRole('listitem').filter({ hasText: 'slow.bin' }).first();
   await expect(slow.getByText('Descargando')).toBeVisible({ timeout: 15_000 });
   await expect(slow.getByText(/Restan/)).toBeVisible({ timeout: 15_000 });
+  await expect(slow.getByRole('combobox', { name: 'Prioridad de slow.bin' })).toHaveValue('normal');
+  await expect(slow.getByRole('button', { name: 'Bajar' })).toBeVisible();
   await slow.getByRole('button', { name: 'Pausar', exact: true }).click();
   await expect(slow.getByText('En pausa')).toBeVisible({ timeout: 15_000 });
   const result = page.getByRole('listitem').filter({ hasText: 'browser.txt' });

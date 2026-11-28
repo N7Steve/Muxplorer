@@ -3,10 +3,18 @@ import { extname } from 'node:path';
 import type { DownloadAccountProvider, DownloadLinkCheck } from '@muxplorer/shared';
 import { DownloadHosts, nativeHost } from './download-hosts';
 import { DownloadAccounts } from './download-accounts';
+import { freeDownload, type FreeFlowIO } from './download-free';
 import { type DownloadProvider, HostDownloadError } from './download-provider';
 import { GopeedDownloadProvider } from './gopeed';
 import { MegaDownloads, megaHost } from './mega-downloads';
 import { safeName } from './paths';
+
+// Host pages (XFileSharing & co.) use paths without a file extension, or web pages.
+const looksLikePage = (url: URL) => {
+  const name = url.pathname.split('/').pop() ?? '';
+  return !/\.[a-z0-9]{1,6}$/i.test(name) || /\.(?:html?|php|aspx?)$/i.test(name);
+};
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
 
 const providerHost = (provider: DownloadAccountProvider) =>
   provider === '1fichier-web' ? '1fichier' : provider;
@@ -115,7 +123,12 @@ export class DownloadRouting implements DownloadProvider {
     if (megaHost(source.hostname))
       throw new HostDownloadError('Introduce un enlace HTTPS de MEGA con su clave de descifrado.');
     const host = nativeHost(source.hostname);
-    if (!host) return source.href;
+    if (!host) {
+      // Muxplorer may not reach every network Gopeed reaches: keep the probe short.
+      const page = looksLikePage(source) ? await this.hosts.probe(source, 5000) : undefined;
+      if (page && 'status' in page) throw new HostDownloadError(page.message, page.status);
+      return source.href;
+    }
     const result = await this.hosts.publicLink(source, host).catch((error: unknown) => {
       if (error instanceof HostDownloadError) throw error;
       throw new HostDownloadError('No se pudo conectar con el proveedor de este enlace.');
@@ -146,14 +159,55 @@ export class DownloadRouting implements DownloadProvider {
     return id.startsWith('mega-') ? this.mega.get(id) : this.gopeed.get(id);
   }
 
-  add(url: string, id: string, accountId?: string) {
-    return this.route(url, accountId, async (source, mega, selected) => {
-      if (mega) {
-        if (selected && !accountId) await this.resolveMega(source.href, selected);
-        return this.mega.add(source.href, id, selected);
-      }
-      return this.gopeed.add(await this.direct(source, selected), id);
-    });
+  async add(url: string, id: string, accountId?: string) {
+    try {
+      return await this.route(url, accountId, async (source, mega, selected) => {
+        if (mega) {
+          if (selected && !accountId) await this.resolveMega(source.href, selected);
+          return this.mega.add(source.href, id, selected);
+        }
+        return this.gopeed.add(await this.direct(source, selected), id);
+      });
+    } catch (error) {
+      // Anything the host blocks short of a removed file can still be completed in the
+      // browser, like JDownloader's manual CAPTCHA dialog.
+      const source = URL.parse(url);
+      if (
+        error instanceof HostDownloadError &&
+        error.status !== 'offline' &&
+        source &&
+        /^https?:$/.test(source.protocol) &&
+        !megaHost(source.hostname)
+      )
+        throw new HostDownloadError(error.message, error.status, true);
+      throw error;
+    }
+  }
+
+  free(url: string, io: FreeFlowIO, name?: string) {
+    const source = new URL(url);
+    const host = nativeHost(source.hostname);
+    // Native hosts are reached through their canonical domain, like publicLink does.
+    if (host && host !== 'terabox') {
+      const canonical = new URL(source.href);
+      canonical.hostname = (
+        {
+          '1fichier': '1fichier.com',
+          rapidgator: 'rapidgator.net',
+          nitroflare: 'nitroflare.com',
+          katfile: 'katfile.com',
+        } as const
+      )[host];
+      canonical.protocol = 'https:';
+      canonical.port = '';
+      return freeDownload(canonical, io, name);
+    }
+    return freeDownload(source, io, name);
+  }
+
+  /** Queues the final link that the browser obtained after solving the host's CAPTCHA. */
+  addManual(url: string, id: string) {
+    return this.gopeed.add(url, id);
   }
 
   resolve(url: string, accountId?: string) {
@@ -184,11 +238,53 @@ export class DownloadRouting implements DownloadProvider {
             'Introduce un enlace HTTPS de MEGA con su clave de descifrado.',
           );
         const host = nativeHost(source.hostname);
-        if (host) {
-          const result = await this.hosts.publicLink(source, host);
-          if ('status' in result) return { ...result, name: this.displayName(result.name) };
-          return this.checkGopeed(result.link, result);
+        let result: Awaited<ReturnType<DownloadHosts['probe']>>;
+        if (host) result = await this.hosts.publicLink(source, host);
+        else {
+          // The page probe runs beside Gopeed and never delays the check much: Muxplorer
+          // may not reach every network that Gopeed reaches.
+          const startProbe = () =>
+            this.hosts.probe(source).then(
+              (page) => ({ page }),
+              (error: unknown) => ({ error }),
+            );
+          // Host-page-like links start probing at once; file links only if Gopeed is unsure.
+          let probe = looksLikePage(source) ? startProbe() : undefined;
+          const engine = await this.checkGopeed(source.href).then(
+            (check) => ({ check }),
+            (error: unknown) => ({ error }),
+          );
+          // A file or a removal reported by Gopeed is conclusive; only page-like results
+          // (or engine failures) wait briefly for the probe.
+          const conclusive =
+            'check' in engine
+              ? !!engine.check.name &&
+                !looksLikePage(new URL('http://x/' + encodeURIComponent(engine.check.name)))
+              : engine.error instanceof HostDownloadError && engine.error.status === 'offline';
+          if (!conclusive) probe ??= startProbe();
+          const page =
+            probe &&
+            (await Promise.race([probe, delay(conclusive ? 0 : 800).then(() => undefined)]));
+          if (page && 'error' in page && page.error instanceof HostDownloadError) throw page.error;
+          if (page && 'page' in page && page.page) result = page.page;
+          else if ('check' in engine) return engine.check;
+          else throw engine.error;
         }
+        if (result && 'status' in result) {
+          // The file exists; only the download itself needs the browser.
+          if (result.status === 'captcha' && result.name) {
+            const check = this.checkMetadata(result.name, result.total);
+            return {
+              ...check,
+              status: check.status === 'warning' ? 'warning' : 'online',
+              message: [check.message, 'Sin cuenta prémium: resolverás el CAPTCHA en el navegador.']
+                .filter(Boolean)
+                .join(' '),
+            };
+          }
+          return { ...result, name: this.displayName(result.name) };
+        }
+        if (result) return this.checkGopeed(result.link, result);
         return this.checkGopeed(source.href);
       });
     } catch (error) {

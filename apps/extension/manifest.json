@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Muxplorer · Resolver CAPTCHA",
+  "version": "1.0.0",
+  "description": "Resuelve CAPTCHA de alojamientos dentro de Muxplorer y envía el enlace final a la cola de descargas.",
+  "minimum_chrome_version": "116",
+  "permissions": ["declarativeNetRequestWithHostAccess", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    }
+  ],
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "action": { "default_title": "Muxplorer · Resolver CAPTCHA" },
+  "icons": { "128": "icon.png" }
+}

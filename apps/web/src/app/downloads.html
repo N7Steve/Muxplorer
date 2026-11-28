@@ -102,7 +102,25 @@
 <!-- ===================== TAB 1: COLA ===================== -->
 @if (tab() === 'queue') {
 <section class="dl-panel-view" aria-label="Cola de descargas">
-  @if (snapshot(); as current) { @if (counts().all > 0) {
+  @if (counts().manual > 0) {
+  <div class="dl-banner captcha" role="status">
+    <mx-icon name="ShieldCheck" [size]="17" />
+    <div class="dl-banner-text">
+      <strong>
+        {{ counts().manual === 1 ? 'Una descarga gratuita' : counts().manual + ' descargas
+        gratuitas' }} en manos del servidor.
+      </strong>
+      Muxplorer sigue los pasos del proveedor y respeta sus esperas, como JDownloader. Si aparece un
+      CAPTCHA, lo verás en la descarga. @if (extension() !== 'ready') { Para reCAPTCHA, hCaptcha y
+      Turnstile instala la extensión desde Ajustes. }
+    </div>
+    @if (filter() !== 'manual') {
+    <button type="button" class="button compact secondary" (click)="setFilter('manual')">
+      Ver gratuitas
+    </button>
+    }
+  </div>
+  } @if (snapshot(); as current) { @if (counts().all > 0) {
   <div class="dl-stats-bar">
     <div class="dl-stats">
       <div class="stat-chip" [class.highlight]="(current.active ?? 0) > 0">
@@ -224,7 +242,7 @@
               <div class="dl-title-row">
                 <strong [title]="group.name">{{ group.name }}</strong>
                 <span class="dl-badge" [class]="statusTone(gStatus)">
-                  {{ downloadState(gStatus) }}
+                  {{ groupState(group, gStatus) }}
                 </span>
                 @if (group.missing) {
                 <span class="dl-badge err">
@@ -251,6 +269,7 @@
               [size]="16"
             />
           </button>
+          <ng-container *ngTemplateOutlet="queueControls; context: { $implicit: group }" />
         </div>
 
         <div class="dl-progress-wrap">
@@ -319,7 +338,7 @@
       </article>
       } @else {
       <ng-container
-        *ngTemplateOutlet="taskRow; context: { $implicit: group.tasks[0], nested: false }"
+        *ngTemplateOutlet="taskRow; context: { $implicit: group.tasks[0], nested: false, group }"
       />
       }
     </li>
@@ -863,6 +882,47 @@
     }
   </article>
 
+  <!-- Card: Extensión de Chrome -->
+  <article class="dl-card dl-settings-card">
+    <div class="dl-card-header">
+      <div>
+        <div class="eyebrow">CAPTCHA</div>
+        <h2>Extensión de Chrome</h2>
+        <p class="dl-card-sub">
+          Como en JDownloader, el servidor hace la descarga gratuita y tu navegador solo resuelve el
+          CAPTCHA en el dominio real del proveedor. La extensión lo muestra dentro de Muxplorer y
+          devuelve la respuesta al servidor.
+        </p>
+      </div>
+      <span
+        class="dl-badge"
+        [class]="extension() === 'ready' ? 'ok' : extension() === 'unauthorized' ? 'warn' : 'muted'"
+      >
+        @switch (extension()) { @case ('ready') { Activa } @case ('unauthorized') { Sin autorizar }
+        @default { No detectada } }
+      </span>
+    </div>
+    @if (extension() === 'unauthorized') {
+    <div class="dl-manual-row">
+      <button type="button" class="button compact primary" (click)="authorizeExtension()">
+        <mx-icon name="ShieldCheck" [size]="14" />Autorizar este Muxplorer
+      </button>
+      <span class="dl-card-sub">La extensión te pedirá confirmar esta dirección.</span>
+    </div>
+    } @else if (extension() === 'missing') {
+    <ol class="dl-steps">
+      <li>
+        Abre <code>chrome://extensions</code> y activa el <strong>modo de desarrollador</strong>.
+      </li>
+      <li>
+        Pulsa <strong>Cargar descomprimida</strong> y elige la carpeta
+        <code>apps/extension</code> del repositorio de Muxplorer.
+      </li>
+      <li>Recarga esta página y pulsa <strong>Autorizar este Muxplorer</strong>.</li>
+    </ol>
+    }
+  </article>
+
   <!-- Card 3: Motor Gopeed -->
   <article class="dl-card dl-settings-card">
     <div class="dl-card-header">
@@ -896,6 +956,25 @@
         </span>
       </div>
     </div>
+    } @if (settings(); as current) {
+    <label class="dl-setting-row">
+      <span>
+        <strong>Descargas simultáneas</strong>
+        <span class="dl-card-sub">
+          Las demás esperan en la cola por prioridad y orden. Puedes reordenarlas desde la cola.
+        </span>
+      </span>
+      <select
+        class="dl-priority"
+        aria-label="Descargas simultáneas"
+        [ngModel]="current.maxActive"
+        (ngModelChange)="saveMaxActive($event)"
+      >
+        @for (value of simultaneous; track value) {
+        <option [ngValue]="value">{{ value }}</option>
+        }
+      </select>
+    </label>
     }
     <div class="dl-capabilities">
       <span><mx-icon name="Globe" [size]="13" />HTTP / HTTPS</span>
@@ -968,7 +1047,68 @@
 </ng-template>
 
 <!-- ===================== TEMPLATE: TASK ROW ===================== -->
-<ng-template #taskRow let-task let-nested="nested">
+<!-- ===================== TEMPLATE: QUEUE CONTROLS ===================== -->
+<ng-template #queueControls let-group>
+  @if (group.position) { @let priority = groupPriority(group);
+  <div class="dl-queue-controls" role="group" [attr.aria-label]="'Cola de ' + group.name">
+    <span class="dl-position tabular" title="Posición en la cola">#{{ group.position }}</span>
+    <select
+      class="dl-priority"
+      [class]="priority"
+      [attr.aria-label]="'Prioridad de ' + group.name"
+      [disabled]="busy().has(group.id)"
+      [ngModel]="priority"
+      (ngModelChange)="setPriority(group, $event)"
+    >
+      @for (item of priorities; track item.id) {
+      <option [value]="item.id">{{ item.label }}</option>
+      }
+    </select>
+    <button
+      type="button"
+      class="icon-button"
+      title="Al principio de la cola"
+      aria-label="Al principio de la cola"
+      [disabled]="busy().has(group.id) || group.position === 1"
+      (click)="moveGroup(group, 'top')"
+    >
+      <mx-icon name="ChevronsUp" [size]="15" />
+    </button>
+    <button
+      type="button"
+      class="icon-button"
+      title="Subir"
+      aria-label="Subir"
+      [disabled]="busy().has(group.id) || group.position === 1"
+      (click)="moveGroup(group, 'up')"
+    >
+      <mx-icon name="ArrowUp" [size]="15" />
+    </button>
+    <button
+      type="button"
+      class="icon-button"
+      title="Bajar"
+      aria-label="Bajar"
+      [disabled]="busy().has(group.id) || group.position === lastPosition()"
+      (click)="moveGroup(group, 'down')"
+    >
+      <mx-icon name="ArrowDown" [size]="15" />
+    </button>
+    <button
+      type="button"
+      class="icon-button"
+      title="Al final de la cola"
+      aria-label="Al final de la cola"
+      [disabled]="busy().has(group.id) || group.position === lastPosition()"
+      (click)="moveGroup(group, 'bottom')"
+    >
+      <mx-icon name="ChevronsDown" [size]="15" />
+    </button>
+  </div>
+  }
+</ng-template>
+
+<ng-template #taskRow let-task let-nested="nested" let-group="group">
   @let progress = percent(task); @let tone = statusTone(task.status);
   <article class="dl-card dl-task" [class.nested]="nested" [class.has-error]="tone === 'err'">
     <div class="dl-task-top">
@@ -980,7 +1120,7 @@
       <div class="dl-title-col">
         <div class="dl-title-row">
           <strong [title]="task.name">{{ task.name }}</strong>
-          <span class="dl-badge" [class]="tone">{{ downloadState(task.status) }}</span>
+          <span class="dl-badge" [class]="task.queued ? 'muted' : tone">{{ taskState(task) }}</span>
         </div>
         <div class="dl-submeta">
           @if (task.destination; as target) {
@@ -994,6 +1134,9 @@
           </time>
         </div>
       </div>
+      @if (!nested && group) {
+      <ng-container *ngTemplateOutlet="queueControls; context: { $implicit: group }" />
+      }
     </div>
 
     <div class="dl-progress-wrap">
@@ -1056,7 +1199,129 @@
       }
     </div>
 
-    @if (task.error) {
+    @if (task.status === 'manual' && task.manual; as manual) {
+    <div class="dl-manual" [class.attention]="manual.state !== 'working'">
+      @if (manual.state === 'working') {
+      <div class="dl-manual-text">
+        <mx-icon name="LoaderCircle" class="spinning" [size]="14" />
+        <span>
+          {{ manual.message || 'Preparando la descarga gratuita…' }} @if (remaining(manual.until);
+          as left) {<strong class="tabular">{{ left }}</strong>}
+        </span>
+      </div>
+      } @else if (manual.state === 'captcha' && manual.captcha; as captcha) {
+      <div class="dl-manual-text">
+        <mx-icon name="ShieldCheck" [size]="14" />
+        <span>
+          <strong>{{ manual.host }}</strong> pide un CAPTCHA. El servidor mantiene la sesión y
+          continuará en cuanto lo resuelvas.
+        </span>
+      </div>
+      @if (captcha.type === 'image') {
+      <div class="dl-manual-row">
+        <img class="dl-captcha-image" [src]="captcha.image" alt="CAPTCHA del proveedor" />
+        <input
+          class="dl-manual-input"
+          placeholder="Escribe el código"
+          autocomplete="off"
+          [attr.aria-label]="'Código CAPTCHA de ' + task.name"
+          [disabled]="busy().has(task.id)"
+          [ngModel]="captchaAnswers()[task.id] ?? ''"
+          (ngModelChange)="setCaptchaAnswer(task.id, $event)"
+          (keydown.enter)="submitImageCaptcha(task)"
+        />
+        <button
+          type="button"
+          class="button compact primary"
+          [disabled]="busy().has(task.id) || !(captchaAnswers()[task.id] ?? '').trim()"
+          (click)="submitImageCaptcha(task)"
+        >
+          <mx-icon name="Check" [size]="14" />Enviar
+        </button>
+      </div>
+      } @else {
+      <div class="dl-manual-row">
+        <button
+          type="button"
+          class="button compact primary"
+          [disabled]="busy().has(task.id)"
+          (click)="openCaptcha(task)"
+        >
+          <mx-icon name="ShieldCheck" [size]="14" />Resolver CAPTCHA
+        </button>
+        @if (extension() === 'ready') {
+        <button
+          type="button"
+          class="button compact ghost"
+          [disabled]="busy().has(task.id)"
+          (click)="captchaInTab(task)"
+        >
+          <mx-icon name="ExternalLink" [size]="14" />En una pestaña
+        </button>
+        } @else {
+        <span class="dl-manual-hint">
+          <mx-icon name="Puzzle" [size]="13" />Necesita la extensión de Muxplorer (Ajustes).
+        </span>
+        }
+      </div>
+      } } @else {
+      <div class="dl-manual-text">
+        <mx-icon name="AlertTriangle" [size]="14" />
+        <span>
+          {{ manual.message || 'El proveedor necesita el navegador.' }} Abre
+          <strong>{{ manual.host }}</strong>, completa la descarga y envía el enlace final @if
+          (extension() === 'ready') { (la extensión lo enviará sola) } @else { (con el marcador
+          <a
+            class="dl-bookmarklet"
+            [href]="bookmarklet"
+            title="Arrástralo a la barra de marcadores"
+            (click)="$event.preventDefault()"
+            >Enviar a Muxplorer</a
+          >
+          o pegándolo aquí) }.
+        </span>
+      </div>
+      <div class="dl-manual-row">
+        <button
+          type="button"
+          class="button compact primary"
+          [disabled]="busy().has(task.id)"
+          (click)="solve(task)"
+        >
+          <mx-icon name="ExternalLink" [size]="14" />Abrir en el navegador
+        </button>
+        <input
+          type="url"
+          class="dl-manual-input"
+          placeholder="Pega aquí el enlace final de descarga"
+          [attr.aria-label]="'Enlace final de ' + task.name"
+          [disabled]="busy().has(task.id)"
+          [ngModel]="finalLinks()[task.id] ?? ''"
+          (ngModelChange)="setFinalLink(task.id, $event)"
+          (keydown.enter)="completeManual(task)"
+        />
+        <button
+          type="button"
+          class="icon-button"
+          title="Pegar del portapapeles"
+          aria-label="Pegar del portapapeles"
+          [disabled]="busy().has(task.id)"
+          (click)="pasteFinalLink(task)"
+        >
+          <mx-icon name="ClipboardPaste" [size]="14" />
+        </button>
+        <button
+          type="button"
+          class="button compact secondary"
+          [disabled]="busy().has(task.id) || !(finalLinks()[task.id] ?? '').trim()"
+          (click)="completeManual(task)"
+        >
+          <mx-icon name="Play" [size]="14" />Continuar
+        </button>
+      </div>
+      }
+    </div>
+    } @else if (task.error) {
     <div class="dl-task-error" role="alert">
       <mx-icon name="AlertCircle" [size]="14" />
       <span>{{ task.error }}</span>
@@ -1281,6 +1546,52 @@ destination(); @if (initialLoc) {
         </button>
       </footer>
     </form>
+  </section>
+</div>
+}
+
+<!-- ===================== MODAL: CAPTCHA ===================== -->
+@if (captchaModal(); as modal) {
+<div
+  class="modal-backdrop"
+  (mousedown)="$event.target === $event.currentTarget && captchaModal.set(null)"
+>
+  <section
+    class="modal dl-captcha-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="captcha-modal-title"
+    cdkTrapFocus
+  >
+    <header class="modal-header">
+      <div>
+        <div class="eyebrow">{{ modal.task.manual?.host }}</div>
+        <h2 id="captcha-modal-title">Resolver CAPTCHA</h2>
+      </div>
+      <button
+        type="button"
+        class="icon-button"
+        aria-label="Cerrar CAPTCHA"
+        (click)="captchaModal.set(null)"
+      >
+        <mx-icon name="X" />
+      </button>
+    </header>
+    <div class="modal-body">
+      <p class="dl-card-sub">{{ modal.task.name }}</p>
+      <iframe
+        class="dl-captcha-frame"
+        title="CAPTCHA del proveedor"
+        sandbox="allow-scripts allow-same-origin allow-forms"
+        referrerpolicy="no-referrer"
+        [src]="modal.src"
+      ></iframe>
+    </div>
+    <footer class="modal-footer">
+      <button type="button" class="button secondary" (click)="captchaInTab(modal.task)">
+        <mx-icon name="ExternalLink" [size]="15" />Abrir en una pestaña
+      </button>
+    </footer>
   </section>
 </div>
 }

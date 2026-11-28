@@ -1,0 +1,68 @@
+const element = (id) => document.getElementById(id);
+
+function originOf(value) {
+  try {
+    const url = new URL(value.trim());
+    return ['http:', 'https:'].includes(url.protocol) ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+async function origins() {
+  return (await chrome.storage.local.get({ origins: [] })).origins;
+}
+
+async function render() {
+  const list = await origins();
+  element('empty').hidden = list.length > 0;
+  element('list').replaceChildren(
+    ...list.map((origin) => {
+      const item = document.createElement('li');
+      const code = document.createElement('code');
+      code.textContent = origin;
+      const remove = document.createElement('button');
+      remove.textContent = 'Quitar';
+      remove.addEventListener('click', async () => {
+        await chrome.storage.local.set({
+          origins: (await origins()).filter((entry) => entry !== origin),
+        });
+        await render();
+      });
+      item.append(code, remove);
+      return item;
+    }),
+  );
+}
+
+async function authorize(origin) {
+  const list = await origins();
+  if (origin && !list.includes(origin))
+    await chrome.storage.local.set({ origins: [...list, origin] });
+  await render();
+}
+
+element('add').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const origin = originOf(element('origin').value);
+  if (!origin) return;
+  element('origin').value = '';
+  await authorize(origin);
+});
+
+async function closeTab() {
+  const tab = await chrome.tabs.getCurrent();
+  if (tab?.id !== undefined) await chrome.tabs.remove(tab.id);
+}
+
+const requested = originOf(new URLSearchParams(location.hash.slice(1)).get('authorize') ?? '');
+if (requested) {
+  element('ask').hidden = false;
+  element('ask-origin').textContent = requested;
+  element('accept').addEventListener('click', async () => {
+    await authorize(requested);
+    await closeTab();
+  });
+  element('reject').addEventListener('click', () => void closeTab());
+}
+void render();

@@ -12,14 +12,20 @@ export type DownloadStatus =
   | 'publication-failed'
   | 'completed'
   | 'cancelled'
-  | 'missing';
+  | 'missing'
+  | 'manual';
 export interface DownloadEngine {
   status: 'disabled' | 'connecting' | 'connected' | 'unavailable' | 'misconfigured';
   version?: string;
   message?: string;
 }
+export type DownloadPriority = 'high' | 'normal' | 'low';
+export type DownloadMove = 'top' | 'up' | 'down' | 'bottom';
 export interface Download {
   id: string;
+  priority: DownloadPriority;
+  /** Waiting for a free slot of the Muxplorer queue. */
+  queued?: boolean;
   name: string;
   createdAt: string;
   status: DownloadStatus;
@@ -31,6 +37,30 @@ export interface Download {
   result?: Location;
   destination?: Location;
   multipart?: DownloadPart & { expected: number };
+  /** Present while a free download runs on the host (JDownloader style). */
+  manual?: DownloadManual;
+}
+/** A CAPTCHA that the server needs answered to continue a free download. */
+export interface DownloadCaptcha {
+  id: string;
+  /** Widgets must be solved on the host's own origin (browser extension); images anywhere. */
+  type: 'turnstile' | 'recaptcha' | 'hcaptcha' | 'image';
+  origin: string;
+  sitekey?: string;
+  action?: string;
+  cdata?: string;
+  /** data: URI of an image CAPTCHA. */
+  image?: string;
+  expires: string;
+}
+export interface DownloadManual {
+  url: string;
+  host: string;
+  /** working: the server follows the host; captcha: needs an answer; browser: fallback. */
+  state: 'working' | 'captcha' | 'browser';
+  message?: string;
+  until?: string;
+  captcha?: DownloadCaptcha;
 }
 export type DownloadAccountProvider =
   | '1fichier'
@@ -78,9 +108,13 @@ export interface DownloadGroup {
   tasks: Download[];
   expected?: number;
   missing?: number;
+  /** 1-based position in the pending queue. */
+  position?: number;
 }
 export interface DownloadSettings {
   destination: Location;
+  /** Downloads that Gopeed runs at the same time; the rest wait in queue order. */
+  maxActive: number;
   accounts: DownloadAccount[];
 }
 export interface DownloadCounts {
@@ -90,6 +124,7 @@ export interface DownloadCounts {
   issues: number;
   completed: number;
   cancelled: number;
+  manual: number;
   pausable: number;
   resumable: number;
   clearable: number;
@@ -108,7 +143,11 @@ export interface DownloadBulkResult {
   skipped: number;
   failed: number;
 }
-export type DownloadAction = 'pause' | 'resume' | 'cancel' | 'remove' | 'publish';
+export type DownloadAction = 'pause' | 'resume' | 'cancel' | 'remove' | 'publish' | 'retry';
+export interface DownloadHandoffResult {
+  completed: number;
+  unmatched: number;
+}
 export interface Root {
   id: RootId;
   name: string;
