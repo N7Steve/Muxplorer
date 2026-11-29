@@ -27,6 +27,7 @@ import { GopeedDownloadProvider } from './gopeed';
 import { DOWNLOAD_PROVIDER } from './download-provider';
 import { DownloadAccounts } from './download-accounts';
 import { DownloadRouting } from './download-routing';
+import { JDownloaderEngine } from './jdownloader';
 import { MegaDownloads } from './mega-downloads';
 @Module({
   controllers: [PublicController, ApiController, DownloadsController],
@@ -48,6 +49,7 @@ import { MegaDownloads } from './mega-downloads';
     DownloadAccounts,
     GopeedDownloadProvider,
     MegaDownloads,
+    JDownloaderEngine,
     DownloadRouting,
     { provide: DOWNLOAD_PROVIDER, useExisting: DownloadRouting },
   ],
@@ -74,7 +76,7 @@ async function bootstrap() {
       },
     }),
   );
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '1mb' }));
   app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
     const apiRequest = req.path.toLowerCase().startsWith('/api');
     if (apiRequest && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {

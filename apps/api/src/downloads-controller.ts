@@ -4,7 +4,7 @@ import { AuthGuard } from './auth';
 import { location, parse } from './contracts';
 import { DownloadAccounts } from './download-accounts';
 import { DownloadRouting } from './download-routing';
-import { Downloads } from './downloads';
+import { Downloads, maxActiveLimit } from './downloads';
 import { safeName } from './paths';
 
 const id = z.uuid().transform((value) => value.toLowerCase());
@@ -39,6 +39,7 @@ const batch = z
           url,
           name: z.string().min(1).max(240).optional(),
           expectedParts: z.number().int().min(1).max(99999).optional(),
+          package: z.strictObject({ id, name: z.string().trim().min(1).max(240) }).optional(),
         }),
       )
       .min(1),
@@ -97,7 +98,7 @@ const token = z
   .max(1024)
   .regex(/^[\x21-\x7e]+$/)
   .optional();
-const account = z.discriminatedUnion('provider', [
+const builtinAccount = z.discriminatedUnion('provider', [
   z.strictObject({ ...accountFields, provider: z.literal('1fichier'), secret: token }),
   z.strictObject({
     ...accountFields,
@@ -127,6 +128,68 @@ const account = z.discriminatedUnion('provider', [
     secret: z.string().min(1).max(1024).optional(),
   }),
 ]);
+const customProvider = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3)
+  .max(120)
+  .refine(
+    (value) =>
+      !/^(?:1fichier|1fichier-web|real-debrid|terabox|katfile|nitroflare|rapidgator|mega)$/.test(
+        value,
+      ) && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(value),
+    'Introduce un dominio de proveedor válido (por ejemplo, fileq.net).',
+  );
+const customAccount = z.strictObject({
+  ...accountFields,
+  provider: customProvider,
+  email: z.string().trim().min(1).max(254).optional(),
+  secret: z.string().min(1).max(1024).optional(),
+});
+const account = z.union([builtinAccount, customAccount]);
+const captchaIdParam = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9-]+$/);
+const crawlRequest = z
+  .strictObject({
+    urls: z.array(url).max(500).optional(),
+    password: z.string().trim().min(1).max(240).optional(),
+    accountId: id.optional(),
+    container: z
+      .strictObject({
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(240)
+          .regex(/\.(?:dlc|rsdf|ccf)$/i, 'Formato de contenedor no admitido.'),
+        dataBase64: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500_000)
+          .regex(/^[A-Za-z0-9+/=\s]+$/),
+      })
+      .optional(),
+    cnl: z
+      .strictObject({
+        crypted: z.string().max(400_000).optional(),
+        jk: z.string().max(20_000).optional(),
+        k: z.string().max(256).optional(),
+        urls: z.string().max(200_000).optional(),
+        source: z.string().max(2048).optional(),
+        passwords: z.array(z.string().max(240)).max(20).optional(),
+      })
+      .optional(),
+  })
+  .refine(
+    (val) => Boolean(val.urls?.length || val.container || val.cnl),
+    'Indica enlaces, un contenedor DLC/RSDF/CCF o un bloque Click’n’Load.',
+  );
 
 @Controller('api/downloads')
 @UseGuards(AuthGuard)
@@ -160,6 +223,10 @@ export class DownloadsController {
   @Post('check') check(@Body() body: unknown) {
     const source = parse(z.strictObject({ url, accountId: id.optional() }), body);
     return this.downloads.check(source.url, source.accountId);
+  }
+
+  @Post('crawl') crawl(@Body() body: unknown) {
+    return this.downloads.crawl(parse(crawlRequest, body));
   }
 
   @Post('handoff') handoff(@Body() body: unknown) {
@@ -199,11 +266,15 @@ export class DownloadsController {
     return this.downloads.bulk(parse(bulk, body));
   }
 
-  @Get('settings') settings() {
+  @Get('settings') async settings() {
+    const supportedHosts = await this.routing.supportedHosts();
+    const connectorVersion = this.routing.connectorVersion();
     return {
       destination: this.downloads.destination(),
       maxActive: this.downloads.maxActive(),
       accounts: this.accounts.list(),
+      ...(supportedHosts.length ? { supportedHosts } : {}),
+      ...(connectorVersion ? { connectorVersion } : {}),
     };
   }
 
@@ -211,7 +282,7 @@ export class DownloadsController {
     const { destination, maxActive } = parse(
       z.strictObject({
         destination: location.optional(),
-        maxActive: z.number().int().min(1).max(10).optional(),
+        maxActive: z.number().int().min(1).max(maxActiveLimit).optional(),
       }),
       body,
     );
@@ -232,6 +303,24 @@ export class DownloadsController {
     return this.routing.removeAccount(parse(z.strictObject({ id }), body).id);
   }
 
+  @Post('captchas/:captchaId') globalCaptcha(
+    @Param('captchaId') rawId: string,
+    @Body() body: unknown,
+  ) {
+    const captchaId = parse(captchaIdParam, rawId);
+    const { answer, skip } = parse(
+      z
+        .strictObject({
+          answer: z.string().trim().min(1).max(8192).optional(),
+          skip: z.boolean().optional(),
+        })
+        .refine((val) => Boolean(val.skip || val.answer), 'Indica la respuesta del CAPTCHA.'),
+      body,
+    );
+    if (skip) return this.downloads.skipGlobal(captchaId);
+    return this.downloads.answerGlobal(captchaId, answer!);
+  }
+
   @Get(':id') detail(@Param('id') value: string) {
     return this.downloads.get(parse(id, value));
   }
@@ -242,7 +331,7 @@ export class DownloadsController {
 
   @Post(':id/captcha') captcha(@Param('id') value: string, @Body() body: unknown) {
     const { captchaId, answer } = parse(
-      z.strictObject({ captchaId: id, answer: z.string().trim().min(1).max(8192) }),
+      z.strictObject({ captchaId: captchaIdParam, answer: z.string().trim().min(1).max(8192) }),
       body,
     );
     return this.downloads.answer(parse(id, value), captchaId, answer);

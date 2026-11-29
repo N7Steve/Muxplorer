@@ -79,7 +79,7 @@ test('all media engines are available automatically without an extra MakeMKV set
 }) => {
   await page.getByRole('button', { name: 'Configuración y herramientas' }).click();
   const modal = page.getByRole('dialog');
-  await expect(modal.getByText('Muxplorer 0.7.0', { exact: false })).toBeVisible();
+  await expect(modal.getByText('Muxplorer 0.8.0', { exact: false })).toBeVisible();
   await expect(modal.locator('.tool-item').filter({ hasText: 'MakeMKV' })).toContainText(
     'Disponible',
   );
@@ -235,10 +235,16 @@ test('archive extraction uses visual destination picker and updates the other pa
   page,
 }) => {
   const left = page.locator('mx-explorer[panelId="left"]');
-  await left
-    .getByRole('row')
-    .filter({ hasText: 'Archivo de prueba.zip' })
-    .click({ button: 'right' });
+  const archive = left.getByRole('row').filter({ hasText: 'Archivo de prueba.zip' });
+  // Double-click shows what is inside without extracting it.
+  await archive.dblclick();
+  const viewer = page.getByRole('dialog');
+  const contents = viewer.getByRole('list', { name: 'Contenido del archivo' });
+  await expect(contents.getByRole('listitem').first()).toBeVisible();
+  await viewer.getByRole('button', { name: 'Extraer…', exact: true }).click();
+  await expect(page.getByRole('dialog').getByLabel('Conservar archivos dañados')).not.toBeChecked();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await archive.click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Extraer…', exact: true }).click();
   const modal = page.getByRole('dialog');
   const folderName = `Extraído desde UI ${Date.now()}`;

@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import path from 'node:path';
-import { readdir, rm, mkdir, lstat } from 'node:fs/promises';
-import type { Location } from '@muxplorer/shared';
+import os from 'node:os';
+import { readdir, rm, mkdir, lstat, mkdtemp } from 'node:fs/promises';
+import type { ArchiveEntry, ArchiveListing, Location } from '@muxplorer/shared';
 import { Files } from './files';
 import { Paths, safeName, childLocation } from './paths';
 import { Processes } from './process';
@@ -14,6 +15,39 @@ export interface ExtractRequest {
   destination: Location;
   folder?: string;
   password?: string;
+  /** Keep files that fail their CRC/data check instead of aborting the extraction. */
+  keepBroken?: boolean;
+}
+const listingLimit = 5000;
+const wrongPassword = /Wrong password|Can ?not open encrypted archive/i;
+const damaged = /(?:CRC Failed|Data Error|Unexpected end of data)[^:]*:\s*(.*)$/i;
+
+/** Parses `7zz l -slt -ba` blocks into entries (directories included). */
+export function parseArchiveListing(listing: string) {
+  const entries: ArchiveEntry[] = [];
+  let total = 0;
+  for (const block of listing.split(/\r?\n\r?\n/)) {
+    const field = (name: string) => new RegExp(`^${name} = (.*)$`, 'm').exec(block)?.[1]?.trim();
+    const entryPath = field('Path');
+    if (!entryPath) continue;
+    total++;
+    if (entries.length >= listingLimit) continue;
+    const attributes = field('Attributes') ?? '';
+    const directory =
+      field('Folder') === '+' || /^D/.test(attributes) || /\bd[rwx-]{9}/.test(attributes);
+    const size = Number(field('Size') || 0);
+    const packed = field('Packed Size');
+    const modified = field('Modified');
+    entries.push({
+      path: entryPath.replace(/\\/g, '/'),
+      directory,
+      size: Number.isFinite(size) ? size : 0,
+      ...(packed && Number.isFinite(Number(packed)) ? { packed: Number(packed) } : {}),
+      ...(modified ? { modified } : {}),
+      ...(field('Encrypted') === '+' ? { encrypted: true } : {}),
+    });
+  }
+  return { entries, total };
 }
 export class SevenZipProgress {
   private latest = -1;
@@ -60,12 +94,49 @@ export class Archives {
     private readonly files: Files,
     private readonly processes: Processes,
   ) {}
+  /** Lists an archive without extracting it, write-confined to an empty temporary folder. */
+  async list(source: Location, password = ''): Promise<ArchiveListing> {
+    const archive = await this.paths.file(source);
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'muxplorer-list-'));
+    try {
+      const { stdout, code } = await this.processes.run(
+        config.SANDBOX_BIN,
+        [sandbox, config.SEVENZIP_BIN, 'l', '-slt', '-ba', '-bse1', `-p${password}`, '--', archive],
+        {
+          secrets: [password],
+          captureLimit: 32 * 1024 * 1024,
+          timeout: 120_000,
+          allowedCodes: [0, 2],
+        },
+      );
+      const { entries, total } = parseArchiveListing(stdout);
+      if (!total && wrongPassword.test(stdout))
+        return { entries: [], total: 0, truncated: false, needsPassword: true };
+      if (!total && code !== 0)
+        problem('7-Zip no puede leer este archivo comprimido (dañado o formato no compatible).');
+      const files = entries.filter((entry) => !entry.directory);
+      return {
+        entries,
+        total,
+        truncated: total > entries.length,
+        size: files.reduce((sum, entry) => sum + entry.size, 0),
+        ...(entries.some((entry) => entry.encrypted) ? { encrypted: true } : {}),
+        ...(code !== 0
+          ? { warning: 'El archivo tiene errores: algunas entradas pueden estar dañadas.' }
+          : {}),
+      };
+    } finally {
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  }
   async extract(request: ExtractRequest, context: JobContext) {
     const source = await this.paths.file(request.source);
     if (request.folder) safeName(request.folder);
     const staging = await this.files.staging(request.destination, context.id);
     const password = request.password ?? '';
     const options = { signal: context.signal, secrets: [password], jobId: context.id };
+    const tolerated = request.keepBroken ? [0, 2] : [0];
+    const broken = new Set<string>();
     const run = (args: string[], extra: Parameters<Processes['run']>[2] = {}) =>
       this.processes.run(config.SANDBOX_BIN, [staging, config.SEVENZIP_BIN, ...args], {
         ...options,
@@ -76,6 +147,7 @@ export class Archives {
       context.update('Inspeccionando las rutas del archivo comprimido');
       const listing = await run(['l', '-slt', '-ba', `-p${password}`, '--', archive], {
         captureLimit: 32 * 1024 * 1024,
+        allowedCodes: tolerated,
       });
       validateArchiveListing(listing.stdout);
       const stage =
@@ -87,10 +159,28 @@ export class Archives {
         else context.update(stage, ((phase + percent / 100) / phases) * 100);
       });
       let sampledAt = 0;
-      await run(
-        ['x', '-y', '-aos', '-bsp1', '-bso1', `-p${password}`, `-o${output}`, '--', archive],
+      let passwordError = false;
+      const result = await run(
+        [
+          'x',
+          '-y',
+          '-aos',
+          '-bsp1',
+          '-bso1',
+          ...(request.keepBroken ? ['-bse1'] : []),
+          `-p${password}`,
+          `-o${output}`,
+          '--',
+          archive,
+        ],
         {
+          allowedCodes: tolerated,
           onLine: (line) => {
+            if (request.keepBroken) {
+              if (wrongPassword.test(line)) passwordError = true;
+              const match = damaged.exec(line.trim());
+              if (match) broken.add(match[1]?.trim() || line.trim());
+            }
             if (/^\s*\d{1,3}%/.test(line) && Date.now() - sampledAt >= 5000) {
               diagnostic('archive.engine_progress', {
                 jobId: context.id,
@@ -103,6 +193,15 @@ export class Archives {
           },
         },
       );
+      if (result.code !== 0) {
+        if (passwordError) problem('Contraseña incorrecta: no se puede extraer el archivo.');
+        const names = [...broken].slice(0, 20).join(', ');
+        context.message(
+          broken.size
+            ? `Se conservaron ${broken.size} archivos con errores: ${names}`
+            : 'El archivo tenía errores; se conservaron los datos recuperables.',
+        );
+      }
       context.update('Validando rutas y archivos extraídos');
       context.signal.throwIfAborted();
       await this.paths.tree(output);
@@ -123,6 +222,8 @@ export class Archives {
         await this.files.renameExclusive(expanded, contents);
       }
       context.signal.throwIfAborted();
+      if (request.keepBroken && !(await readdir(contents)).length)
+        problem('No se pudo recuperar ningún archivo del comprimido dañado.');
       context.update('Esperando para publicar los archivos extraídos');
       const publication = request.folder
         ? [childLocation(request.destination, request.folder)]

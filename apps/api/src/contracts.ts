@@ -40,6 +40,13 @@ export const extract = z
     destination: location,
     folder: z.string().max(240).optional(),
     password: z.string().max(256).optional(),
+    keepBroken: z.boolean().optional(),
+  })
+  .strict();
+export const archiveList = z
+  .object({
+    source: location,
+    password: z.string().max(256).optional(),
   })
   .strict();
 export const make = z

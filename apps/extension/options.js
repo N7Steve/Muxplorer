@@ -1,3 +1,4 @@
+const ext = globalThis.browser ?? globalThis.chrome;
 const element = (id) => document.getElementById(id);
 
 function originOf(value) {
@@ -10,7 +11,7 @@ function originOf(value) {
 }
 
 async function origins() {
-  return (await chrome.storage.local.get({ origins: [] })).origins;
+  return (await ext.storage.local.get({ origins: [] })).origins;
 }
 
 async function render() {
@@ -24,7 +25,7 @@ async function render() {
       const remove = document.createElement('button');
       remove.textContent = 'Quitar';
       remove.addEventListener('click', async () => {
-        await chrome.storage.local.set({
+        await ext.storage.local.set({
           origins: (await origins()).filter((entry) => entry !== origin),
         });
         await render();
@@ -35,10 +36,19 @@ async function render() {
   );
 }
 
+async function requestHostAccess() {
+  if (!ext.permissions?.request) return;
+  try {
+    await ext.permissions.request({ origins: ['<all_urls>'] });
+  } catch {
+    // Chrome grants host_permissions at install time; Firefox prompts on user gesture.
+  }
+}
+
 async function authorize(origin) {
+  await requestHostAccess();
   const list = await origins();
-  if (origin && !list.includes(origin))
-    await chrome.storage.local.set({ origins: [...list, origin] });
+  if (origin && !list.includes(origin)) await ext.storage.local.set({ origins: [...list, origin] });
   await render();
 }
 
@@ -51,8 +61,8 @@ element('add').addEventListener('submit', async (event) => {
 });
 
 async function closeTab() {
-  const tab = await chrome.tabs.getCurrent();
-  if (tab?.id !== undefined) await chrome.tabs.remove(tab.id);
+  const tab = await ext.tabs.getCurrent();
+  if (tab?.id !== undefined) await ext.tabs.remove(tab.id);
 }
 
 const requested = originOf(new URLSearchParams(location.hash.slice(1)).get('authorize') ?? '');

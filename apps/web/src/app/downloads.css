@@ -189,9 +189,52 @@
   color: #aab1c6;
 }
 .dl-captcha-image {
+  max-width: 100%;
   height: 44px;
   border-radius: 6px;
   background: #fff;
+}
+.dl-global-captcha-row {
+  margin-top: 0.45rem;
+}
+.dl-click-captcha-block {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.4rem;
+}
+.dl-click-captcha-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #3d4270;
+  background: #fff;
+  cursor: crosshair;
+  justify-self: start;
+}
+.dl-click-captcha-img {
+  display: block;
+  max-width: min(100%, 24rem);
+  height: auto;
+  user-select: none;
+}
+.dl-click-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #7c5cff;
+  border: 2px solid #fff;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 .dl-captcha-modal {
   width: min(32rem, calc(100vw - 2rem));
@@ -199,11 +242,20 @@
 .dl-captcha-frame {
   display: block;
   width: 100%;
-  height: 520px;
+  height: 460px;
   max-height: 65vh;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #0d1018;
+  margin-top: 0.5rem;
+}
+.dl-captcha-status {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.55rem 0 0;
+  font-size: 12px;
+  color: var(--muted);
 }
 .dl-steps {
   list-style: decimal;
@@ -453,7 +505,7 @@
 /* Queue list */
 .dl-list {
   display: grid;
-  gap: 0.65rem;
+  gap: 0.3rem;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -462,28 +514,10 @@
 .dl-list > li {
   min-width: 0;
 }
-.dl-task {
-  display: grid;
-  gap: 0.6rem;
-  padding: 0.9rem 1rem;
-}
-.dl-task.nested {
-  background: #10141c;
-  border-color: #212734;
-  border-radius: 8px;
-  padding: 0.75rem 0.85rem;
-}
-.dl-task-top {
-  flex-wrap: wrap;
-  display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
-  min-width: 0;
-}
 .dl-file-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -581,12 +615,9 @@
 }
 
 /* Progress Bar */
-.dl-progress-wrap {
-  width: 100%;
-}
 .dl-progress {
   width: 100%;
-  height: 5px;
+  height: 3px;
   background: #232838;
   border-radius: 999px;
   overflow: hidden;
@@ -614,22 +645,6 @@
   height: 3px;
 }
 
-/* Metrics & Actions Row */
-.dl-metrics-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 0.9rem;
-}
-.dl-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.3rem 0.75rem;
-  font-size: 12px;
-  color: var(--muted);
-}
 .metric-strong {
   color: #c8d0e0;
   font-weight: 550;
@@ -658,47 +673,6 @@
 }
 .dl-task-error mx-icon {
   margin-top: 2px;
-}
-
-/* Package Card */
-.dl-package {
-  display: grid;
-  gap: 0.65rem;
-  border-left: 3px solid #7561b0;
-}
-.dl-package-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 0.5rem 0.75rem;
-}
-.dl-package-head .dl-package-toggle {
-  flex: 1 1 18rem;
-  min-width: 0;
-}
-.dl-package-toggle {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
-  width: 100%;
-  text-align: left;
-  padding: 0;
-}
-.dl-chevron {
-  color: var(--muted);
-  margin-top: 4px;
-  transition: transform 0.16s ease;
-}
-.dl-chevron.rotated {
-  transform: rotate(180deg);
-}
-.dl-parts-list {
-  display: grid;
-  gap: 0.5rem;
-  list-style: none;
-  margin: 0.35rem 0 0;
-  padding: 0.75rem 0 0;
-  border-top: 1px solid var(--line);
 }
 
 /* Pagination & Empty */
@@ -1197,7 +1171,185 @@
   }
 }
 
-/* Queue controls wrap below the title on narrow cards. */
-.dl-task-top > .dl-title-col {
+/* Compact queue rows: one line of title + metrics, a thin progress bar underneath. */
+.dl-row-card {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.45rem 0.65rem 0.5rem;
+  border-radius: 8px;
+}
+.dl-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+.dl-row-main {
+  flex: 1 1 12rem;
+  min-width: 0;
+  display: grid;
+  gap: 0.1rem;
+}
+.dl-row-title {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.dl-row-title strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--text);
+}
+.dl-row-title .dl-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+.dl-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 0 0.65rem;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.dl-row-meta .dl-dest-inline {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dl-row-date {
+  margin-left: auto;
+  padding-left: 0.4rem;
+  color: #6f778b;
+}
+.dl-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  flex-shrink: 0;
+}
+.dl-row-actions .icon-button,
+.dl-row .dl-queue-controls .icon-button {
+  width: 26px;
+  height: 26px;
+}
+.dl-row .dl-queue-controls {
+  margin-left: 0;
+}
+.dl-row .dl-priority {
+  height: 26px;
+  padding: 0 0.3rem;
+}
+.dl-row .dl-position {
+  min-width: 1.8rem;
+  margin-right: 0.15rem;
+}
+
+/* Packages: collapsible header with the package's total progress. */
+.dl-package {
+  border-left: 3px solid #7561b0;
+}
+.dl-package-toggle {
   flex: 1 1 14rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+}
+.dl-package-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.dl-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 0.16s ease;
+}
+.dl-chevron.rotated {
+  transform: rotate(90deg);
+}
+.dl-package > .dl-progress {
+  height: 4px;
+}
+.dl-parts-list {
+  display: grid;
+  gap: 0;
+  list-style: none;
+  margin: 0.1rem 0 0;
+  padding: 0.15rem 0 0 1.6rem;
+  border-top: 1px solid var(--line);
+}
+.dl-task.nested {
+  padding: 0.3rem 0.2rem 0.35rem;
+  gap: 0.25rem;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid #1d2230;
+  border-radius: 0;
+}
+.dl-parts-list > li:last-child .dl-task.nested {
+  border-bottom: 0;
+}
+.dl-task.nested .dl-file-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+.dl-task.nested .dl-row-title strong {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.dl-task.nested .dl-progress {
+  height: 2px;
+}
+.dl-row-card .dl-task-error,
+.dl-row-card .dl-manual {
+  margin-top: 0.1rem;
+}
+
+/* Parallel downloads selector in the queue toolbar. */
+.dl-parallel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dl-parallel .dl-priority {
+  margin-right: 0;
+}
+
+@media (max-width: 640px) {
+  .dl-row {
+    flex-wrap: wrap;
+    row-gap: 0.3rem;
+  }
+  .dl-row-main {
+    flex-basis: calc(100% - 2.2rem);
+  }
+  .dl-row-actions {
+    margin-left: auto;
+  }
+  .dl-row-date {
+    display: none;
+  }
+  .dl-parts-list {
+    padding-left: 0.4rem;
+  }
+  .dl-row-card {
+    padding: 0.45rem 0.55rem;
+  }
 }

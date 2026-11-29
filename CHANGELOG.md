@@ -1,5 +1,15 @@
 # Cambios
 
+## 0.8.0
+
+- Motor JDownloader 2 headless integrado: miles de conectores de alojamientos, desencriptadores de carpetas y acortadores, cuentas premium y Debrid de cualquier dominio soportado, contenedores `.dlc`/`.rsdf`/`.ccf` y Click'n'Load v2. Los CAPTCHA (imagen, clic, reCAPTCHA, hCaptcha, Turnstile y CutCaptcha) se resuelven dentro de Muxplorer o, si el sitio no se deja incrustar, en una pestaña.
+- Extensión del navegador compatible con Firefox y Chrome, con menú «Enviar a Muxplorer» e interceptación de Click'n'Load.
+- Cola más compacta: cada descarga ocupa una sola línea con una barra de progreso fina y acciones con icono.
+- Paquetes plegables: los enlaces añadidos juntos (carpetas o lotes) y los multiparte se agrupan en un paquete con su progreso, velocidad y tiempo restante totales; se reordenan y priorizan juntos.
+- El número de descargas en paralelo (1–20) se elige desde la propia cola.
+- Visor de archivos comprimidos: doble clic (o «Ver contenido…») en un `.7z`, `.rar`, `.zip` o `.tar` muestra lo que hay dentro sin extraerlo, con filtro y soporte de contraseña.
+- Nueva opción «Conservar archivos dañados» al extraer: publica lo recuperado aunque alguna parte falle la comprobación CRC o esté incompleta.
+
 ## 0.7.0
 
 - Cola con orden y prioridades: cada descarga o paquete se puede subir, bajar, llevar al principio o al final y marcar con prioridad alta, normal o baja. Muxplorer decide cuántas descargas corren a la vez (configurable en Ajustes) y deja el resto «En cola».

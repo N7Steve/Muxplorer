@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import path from 'node:path';
 const temporary = mkdtempSync(path.join(os.tmpdir(), 'mux-dl-'));
 const project = 'mux-dl-' + Date.now();
 const fixture = project + '-fixture';
-const image = process.env.MUXPLORER_IMAGE ?? 'muxplorer:0.7.0';
+const image = process.env.MUXPLORER_IMAGE ?? 'muxplorer:0.8.0';
 const token = randomBytes(32).toString('hex');
 const username = 'download-admin';
 const password = 'Muxplorer-download-test-2026';
@@ -418,6 +418,57 @@ try {
   const destination = { root: 'downloads', path: 'FixturePack/nested' };
   const settings = await request('downloads/settings', { body: { destination }, status: 201 });
   assert.deepEqual(settings.destination, destination);
+  const jdSettings = await until(
+    'conectores JDownloader listos',
+    () => request('downloads/settings'),
+    (data) =>
+      Array.isArray(data?.supportedHosts) &&
+      data.supportedHosts.length >= 600 &&
+      data.supportedHosts.includes('fileq.net') &&
+      Boolean(data.connectorVersion),
+  );
+  assert.ok(jdSettings.supportedHosts.includes('katfile.com'));
+  const savedAccounts = await request('downloads/accounts', {
+    status: 201,
+    body: {
+      provider: 'fileq.net',
+      label: 'FileQ Docker Test',
+      email: 'docker-user',
+      secret: 'docker-pass',
+    },
+  });
+  assert.equal(savedAccounts.length, 1);
+  assert.equal(savedAccounts[0].provider, 'fileq.net');
+  const clearedAccounts = await request('downloads/accounts/remove', {
+    status: 201,
+    body: { id: savedAccounts[0].id },
+  });
+  assert.equal(clearedAccounts.length, 0);
+
+  // Verify Click'n'Load v2 decryption + crawl pipeline in Docker
+  const cnlHexKey = '61626364656630313233343536373839';
+  const cnlKeyBuf = Buffer.from(cnlHexKey, 'hex');
+  const cnlPlain = 'http://fixture:8080/cnl-item.bin\r\n';
+  const cnlPadded = Buffer.alloc(Math.ceil(Buffer.byteLength(cnlPlain) / 16) * 16);
+  cnlPadded.write(cnlPlain, 'utf8');
+  const cnlCipher = createCipheriv('aes-128-cbc', cnlKeyBuf, cnlKeyBuf);
+  cnlCipher.setAutoPadding(false);
+  const cnlCrypted = Buffer.concat([cnlCipher.update(cnlPadded), cnlCipher.final()]).toString(
+    'base64',
+  );
+  const crawledCnl = await request('downloads/crawl', {
+    status: 201,
+    body: {
+      cnl: {
+        jk: `function f(){ return '${cnlHexKey}'; }`,
+        crypted: cnlCrypted,
+      },
+    },
+  });
+  assert.equal(crawledCnl.items.length, 1);
+  assert.equal(crawledCnl.items[0].check.status, 'online');
+  assert.equal(crawledCnl.items[0].check.name, 'cnl-item.bin');
+  assert.equal(crawledCnl.items[0].check.total, 12);
   const routed = await create('routed.txt');
   const root = { root: 'downloads', path: '' };
   await request('downloads/settings', { body: { destination: root }, status: 201 });

@@ -20,8 +20,10 @@ import type {
   DownloadPriority,
   DownloadBulkResult,
   DownloadCounts,
+  DownloadCrawlResult,
   DownloadEngine,
   DownloadGroup,
+  DownloadPackage,
   DownloadHandoffResult,
   DownloadLinkCheck,
   DownloadsPage,
@@ -37,6 +39,7 @@ import {
   type Publication,
 } from './download-publication';
 import {
+  type CrawlRequest,
   DOWNLOAD_PROVIDER,
   HostDownloadError,
   ProviderError,
@@ -62,6 +65,8 @@ interface RecordData {
   destination?: Location;
   downloadError?: string;
   expectedParts?: number;
+  /** Package shared by links added together (not a multipart archive). */
+  pkg?: DownloadPackage;
   /** Queue position (lower first) and priority, applied by the Muxplorer scheduler. */
   order?: number;
   priority?: DownloadPriority;
@@ -76,6 +81,15 @@ const creationGrace = 30_000;
 const rank: Record<DownloadPriority, number> = { high: 0, normal: 1, low: 2 };
 const queueStates: DownloadStatus[] = ['pending', 'running', 'paused', 'manual', 'publishing'];
 export const defaultMaxActive = 3;
+export const maxActiveLimit = 20;
+
+/** Rows that the list and the queue keep together: multipart archives, then added packages. */
+function groupKey(view: Download) {
+  const destination = view.destination ?? defaultDownloadDestination;
+  if (view.multipart) return JSON.stringify([destination, view.multipart.key]);
+  if (view.package) return JSON.stringify([destination, 'package', view.package.id]);
+  return view.id;
+}
 const captchaTimeout = 10 * 60_000;
 
 interface FreeJob {
@@ -139,6 +153,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
   private publishingId?: string;
   private readonly jobs = new Map<string, FreeJob>();
   private readonly hostChains = new Map<string, Promise<unknown>>();
+  private captchasSnapshot: DownloadCaptcha[] = [];
 
   constructor(
     private readonly store: Store,
@@ -180,7 +195,10 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       void this.refresh().finally(() => {
         const active =
           this.engine.status === 'connected' &&
-          [...this.tasks.values()].some((task) => ['pending', 'running'].includes(task.status));
+          (this.captchasSnapshot.length > 0 ||
+            [...this.tasks.values()].some(
+              (task) => ['pending', 'running'].includes(task.status) || Boolean(task.manual),
+            ));
         this.schedule(active ? 2500 : 6000);
       });
     }, delay);
@@ -316,7 +334,9 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
 
   maxActive() {
     const saved = Number(this.store.get('downloadMaxActive'));
-    return Number.isInteger(saved) && saved >= 1 && saved <= 10 ? saved : defaultMaxActive;
+    return Number.isInteger(saved) && saved >= 1 && saved <= maxActiveLimit
+      ? saved
+      : defaultMaxActive;
   }
 
   setMaxActive(value: number) {
@@ -337,6 +357,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
           !record.publication &&
           record.id !== this.publishingId &&
           !!task &&
+          task.manual?.state !== 'browser' &&
           (['pending', 'running'].includes(task.status) ||
             (task.status === 'paused' && !!record.held))
         );
@@ -369,9 +390,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       if (record.intent) continue;
       const view = this.view(record);
       if (!queueStates.includes(view.status)) continue;
-      const key = view.multipart
-        ? JSON.stringify([view.destination ?? defaultDownloadDestination, view.multipart.key])
-        : view.id;
+      const key = groupKey(view);
       units.set(key, [...(units.get(key) ?? []), record]);
     }
     const head = (unit: RecordData[]) => [...unit].sort((a, b) => this.compare(a, b))[0];
@@ -433,12 +452,30 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Answers the CAPTCHA that a free download is waiting for. */
-  answer(id: string, captchaId: string, value: string) {
+  /** Answers the CAPTCHA that a download is waiting for (FreeJob or JDownloader). */
+  answer(id: string, captchaId: string, value: string): { ok: boolean } | Promise<{ ok: boolean }> {
     const job = this.jobs.get(id);
-    if (!job?.captcha || job.captcha.id !== captchaId)
+    if (job || !this.provider.answerCaptcha) {
+      if (!job?.captcha || job.captcha.id !== captchaId)
+        throw new ConflictException('Ese CAPTCHA ya no está pendiente. Actualiza la lista.');
+      job.captcha.answer(value);
+      return { ok: true };
+    }
+    this.row(id);
+    return this.answerGlobal(captchaId, value);
+  }
+
+  async answerGlobal(captchaId: string, value: string): Promise<{ ok: boolean }> {
+    const solved = await this.provider.answerCaptcha?.(captchaId, value);
+    if (!solved)
       throw new ConflictException('Ese CAPTCHA ya no está pendiente. Actualiza la lista.');
-    job.captcha.answer(value);
+    if (!this.stopped) void this.refresh();
+    return { ok: true };
+  }
+
+  async skipGlobal(captchaId: string): Promise<{ ok: boolean }> {
+    await this.provider.skipCaptcha?.(captchaId);
+    if (!this.stopped) void this.refresh();
     return { ok: true };
   }
 
@@ -490,7 +527,11 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
         const info = this.engine.status === 'connected' ? this.engine : await this.provider.info();
         const next = new Map<string, EngineTask>();
         const duplicates = new Set<string>();
-        for (const task of await this.provider.list()) {
+        const [listed, globalCaptchas] = await Promise.all([
+          this.provider.list(),
+          this.provider.globalCaptchas ? this.provider.globalCaptchas().catch(() => []) : [],
+        ]);
+        for (const task of listed) {
           const id = task.requestId;
           const record = id && this.records.get(id);
           if (record && this.owns(task, record)) {
@@ -500,6 +541,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
         }
         for (const id of duplicates) next.delete(id);
         this.tasks = next;
+        this.captchasSnapshot = globalCaptchas;
         this.setEngine({ status: 'connected', version: info.version });
 
         for (const record of this.records.values()) {
@@ -696,31 +738,44 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     const part = downloadPart(record.name ?? '') ?? downloadPart(result.name);
     if (part)
       result.multipart = { ...part, expected: Math.max(part.part, record.expectedParts ?? 0) };
+    else if (record.pkg) result.package = record.pkg;
     if (record.phase === 'manual' && !record.intent) {
       result.status = 'manual';
       const source = URL.parse(record.source ?? '');
       const job = this.jobs.get(record.id);
       if (source) {
-        const captcha = job?.captcha;
+        let publicCaptcha: DownloadCaptcha | undefined;
+        if (job?.captcha) {
+          const { answer: _answer, ...rest } = job.captcha;
+          void _answer;
+          publicCaptcha = rest;
+        }
         result.manual = {
           url: source.href,
           host: source.hostname.replace(/^www\./, ''),
           state: job?.state ?? (this.provider.free ? 'working' : 'browser'),
           message: job?.message ?? record.downloadError,
           until: job?.until ? new Date(job.until).toISOString() : undefined,
-          captcha: captcha && {
-            id: captcha.id,
-            type: captcha.type,
-            origin: captcha.origin,
-            sitekey: captcha.sitekey,
-            action: captcha.action,
-            cdata: captcha.cdata,
-            image: captcha.image,
-            expires: captcha.expires,
-          },
+          captcha: publicCaptcha,
         };
       }
       result.actions.push('retry', 'remove');
+      return result;
+    }
+    if (
+      record.phase === 'active' &&
+      !record.intent &&
+      !record.publication &&
+      record.id !== this.publishingId &&
+      task?.manual
+    ) {
+      result.status = 'manual';
+      result.manual = task.manual;
+      if (this.engine.status === 'connected') {
+        if (task.status !== 'paused') result.actions.push('pause');
+        result.actions.push('retry');
+      }
+      result.actions.push('cancel');
       return result;
     }
     if (record.phase === 'completed' && record.publication) {
@@ -808,12 +863,10 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     const groups = new Map<string, DownloadGroup>();
     for (const task of tasks) {
       const part = task.multipart;
-      const id = part
-        ? JSON.stringify([task.destination ?? defaultDownloadDestination, part.key])
-        : task.id;
+      const id = groupKey(task);
       let group = groups.get(id);
       if (!group) {
-        group = { id, name: part?.name ?? task.name, tasks: [] };
+        group = { id, name: part?.name ?? task.package?.name ?? task.name, tasks: [] };
         groups.set(id, group);
       }
       group.tasks.push(task);
@@ -858,7 +911,13 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     const filtered = allGroups.filter((group) => group.tasks.some(matches));
     const pageGroups = filtered.slice(page * limit, (page + 1) * limit);
     for (const group of pageGroups) {
-      if (!group.expected) continue;
+      if (!group.expected) {
+        if (group.tasks.length > 1)
+          group.tasks.sort(
+            (a, b) => this.compare(recordOf(a), recordOf(b)) || a.name.localeCompare(b.name, 'es'),
+          );
+        continue;
+      }
       group.tasks.sort((a, b) => a.multipart!.part - b.multipart!.part);
       const parts = new Set(
         group.tasks
@@ -880,6 +939,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
       active: active.length,
       speed: active.reduce((sum, task) => sum + task.speed, 0),
       counts,
+      ...(this.captchasSnapshot.length ? { captchas: this.captchasSnapshot } : {}),
     };
   }
 
@@ -936,8 +996,27 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async crawl(request: CrawlRequest): Promise<DownloadCrawlResult> {
+    this.requireEngine();
+    if (this.provider.crawl) return this.provider.crawl(request);
+    const items = await Promise.all(
+      (request.urls ?? []).map(async (url) => ({
+        url,
+        host: URL.parse(url)?.hostname.replace(/^www\./, '') ?? 'Enlace',
+        check: await this.check(url, request.accountId),
+      })),
+    );
+    return { items };
+  }
+
   add(
-    links: { id: string; url: string; name?: string; expectedParts?: number }[],
+    links: {
+      id: string;
+      url: string;
+      name?: string;
+      expectedParts?: number;
+      package?: DownloadPackage;
+    }[],
     override?: Location,
     accountId?: string,
   ) {
@@ -973,7 +1052,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
         )
           candidates.set(record.digest, record.id);
       }
-      for (const { id, url, name, expectedParts } of links) {
+      for (const { id, url, name, expectedParts, package: pkg } of links) {
         const key = digest(url, accountId);
         const candidate = this.records.get(candidates.get(key) ?? '');
         const existing =
@@ -998,6 +1077,7 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
           destination,
           name: name ?? nameFromLink(url),
           expectedParts,
+          ...(pkg ? { pkg } : {}),
           order: this.nextOrder(),
           priority: 'normal',
         };
@@ -1047,6 +1127,17 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     if (this.publishingId === id) throw new ConflictException('La publicación está en curso.');
     if (action === 'retry') {
       this.requireEngine();
+      const activeTask = this.tasks.get(id);
+      if (record.phase === 'active' && !record.intent && activeTask?.manual) {
+        try {
+          await this.provider.resume(activeTask.id);
+          return;
+        } catch (error) {
+          throw new ServiceUnavailableException(
+            error instanceof ProviderError ? error.message : 'El motor no confirmó la acción.',
+          );
+        }
+      }
       if (record.phase !== 'manual' || !record.source || record.intent)
         throw new ConflictException('La descarga no espera una resolución manual.');
       this.stopJob(id);
@@ -1153,14 +1244,17 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
         target.href,
         record.id,
       );
-      this.save({
+      const updated: RecordData = {
         ...record,
         engineId,
         phase: 'active',
         downloadError: undefined,
         source: undefined,
         accountId: undefined,
-      });
+      };
+      this.save(updated);
+      const fresh = await this.provider.get(engineId).catch(() => null);
+      if (fresh && this.owns(fresh, updated)) this.tasks.set(record.id, fresh);
     } catch (error) {
       throw new ConflictException(
         error instanceof HostDownloadError || error instanceof ProviderError
@@ -1175,6 +1269,14 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     return this.serial(async () => {
       this.requireEngine();
       const record = this.row(id);
+      const activeManual =
+        record.phase === 'active' && !record.intent ? this.tasks.get(id)?.manual : undefined;
+      if (activeManual) {
+        const previousEngineId = record.engineId;
+        await this.completeManual({ ...record, source: activeManual.url }, url);
+        if (previousEngineId) await this.provider.remove(previousEngineId).catch(() => undefined);
+        return { ok: true };
+      }
       if (record.phase !== 'manual' || record.intent)
         throw new ConflictException('La descarga no espera una resolución manual.');
       await this.completeManual(record, url);
@@ -1193,22 +1295,27 @@ export class Downloads implements OnModuleInit, OnModuleDestroy {
     return this.serial(async () => {
       this.requireEngine();
       const waiting = [...this.records.values()].filter(
-        (record) => record.phase === 'manual' && !record.intent && record.source,
+        (record) =>
+          !record.intent &&
+          ((record.phase === 'manual' && Boolean(record.source)) ||
+            (record.phase === 'active' && Boolean(this.tasks.get(record.id)?.manual))),
       );
       const used = new Set<string>();
       let completed = 0;
       for (const record of waiting) {
+        const sourceUrl = record.source ?? this.tasks.get(record.id)?.manual?.url;
+        if (!sourceUrl) continue;
         const name = (record.name ?? '').normalize('NFC').toLowerCase();
         const available = links.filter((link) => !used.has(link));
         const byName = name ? available.find((link) => linkName(link) === name) : undefined;
         const byPage =
-          page && sameLink(record.source!, page) && available.length === 1
-            ? available[0]
-            : undefined;
+          page && sameLink(sourceUrl, page) && available.length === 1 ? available[0] : undefined;
         const link = byName ?? byPage;
         if (!link) continue;
         try {
-          await this.completeManual(record, link);
+          const previousEngineId = record.phase === 'active' ? record.engineId : undefined;
+          await this.completeManual({ ...record, source: sourceUrl }, link);
+          if (previousEngineId) await this.provider.remove(previousEngineId).catch(() => undefined);
           this.stopJob(record.id);
           used.add(link);
           completed++;

@@ -22,6 +22,7 @@ const widgets = [
   { type: 'turnstile', selector: 'cf-turnstile', field: 'cf-turnstile-response' },
   { type: 'recaptcha', selector: 'g-recaptcha', field: 'g-recaptcha-response' },
   { type: 'hcaptcha', selector: 'h-captcha', field: 'h-captcha-response' },
+  { type: 'cutcaptcha', selector: 'cutcaptcha', field: 'cutcaptcha_response' },
 ] as const;
 const files =
   /\.(?:rar|zip|7z|r\d\d|\d{3}|mkv|mp4|m4v|avi|mov|webm|m2ts|ts|iso|img|bin|tar|gz|xz|exe|pdf|epub|flac|mp3|srt)$/i;
@@ -238,8 +239,8 @@ async function plan(
   let captcha: FormPlan['captcha'];
   for (const widget of widgets) {
     const node = within(widget.selector);
-    const sitekey = node?.attribs['data-sitekey'];
-    if (sitekey)
+    const sitekey = node?.attribs['data-sitekey'] ?? node?.attribs['data-puzzle-id'];
+    if (node && sitekey)
       captcha = {
         field: widget.field,
         challenge: {
@@ -248,6 +249,7 @@ async function plan(
           origin: page.origin,
           action: node.attribs['data-action'],
           cdata: node.attribs['data-cdata'],
+          ...(node.attribs['data-apikey'] ? { apiKey: node.attribs['data-apikey'] } : {}),
         },
       };
   }

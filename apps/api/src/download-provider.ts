@@ -1,5 +1,12 @@
-import type { DownloadLinkCheck, DownloadLinkStatus } from '@muxplorer/shared';
+import type {
+  DownloadCaptcha,
+  DownloadCrawlResult,
+  DownloadLinkCheck,
+  DownloadLinkStatus,
+  DownloadManual,
+} from '@muxplorer/shared';
 import type { FreeFlowIO } from './download-free';
+import type { CnlPayload } from './jdownloader';
 
 export interface DownloadResource {
   name: string;
@@ -18,6 +25,15 @@ export interface EngineTask {
   downloaded: number;
   speed: number;
   error?: string;
+  manual?: DownloadManual;
+}
+
+export interface CrawlRequest {
+  urls?: string[];
+  password?: string;
+  accountId?: string;
+  container?: { name: string; dataBase64: string };
+  cnl?: CnlPayload;
 }
 
 export interface DownloadProvider {
@@ -32,6 +48,10 @@ export interface DownloadProvider {
   free?(url: string, io: FreeFlowIO, name?: string): Promise<string>;
   resolve?(url: string, accountId?: string): Promise<DownloadResource>;
   check?(url: string, accountId?: string): Promise<DownloadLinkCheck>;
+  crawl?(request: CrawlRequest): Promise<DownloadCrawlResult>;
+  globalCaptchas?(): Promise<DownloadCaptcha[]>;
+  answerCaptcha?(captchaId: string, answer: string): Promise<boolean>;
+  skipCaptcha?(captchaId: string): Promise<boolean>;
   pause(id: string): Promise<void>;
   resume(id: string): Promise<void>;
   cancel(id: string): Promise<void>;

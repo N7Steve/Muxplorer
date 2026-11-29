@@ -54,7 +54,7 @@
       <mx-icon name="ShieldCheck" [size]="15" />Procesamiento local · Acceso protegido
     </div>
   </section>
-  <span class="login-version">MUXPLORER · 0.7.0</span>
+  <span class="login-version">MUXPLORER · 0.8.0</span>
 </main>
 } @else {
 <div class="app-shell">
@@ -160,7 +160,7 @@
             name="CircleHelp"
             [size]="14"
           /></button
-        ><span class="sidebar-version">MUXPLORER / 0.7.0</span>
+        ><span class="sidebar-version">MUXPLORER / 0.8.0</span>
       </div>
     </aside>
     @if (downloadsOpen()) {
@@ -438,6 +438,8 @@
     (click)="contextAction('extract')"
   >
     <mx-icon name="FileArchive" />Extraer…</button
+  ><button role="menuitem" (click)="contextAction('archive')">
+    <mx-icon name="Eye" />Ver contenido…</button
   ><button role="menuitem" (click)="contextAction('extract-here')">Extraer aquí</button
   ><button role="menuitem" (click)="contextAction('extract-new')">Extraer en nueva carpeta</button>
   <hr />
@@ -511,11 +513,12 @@
         <h2 id="modal-title">
           {{ modal === 'mkdir' ? 'Nueva carpeta' : modal === 'rename' ? 'Cambiar nombre' : modal ===
           'delete' ? 'Eliminar elementos' : modal === 'transfer' ? 'Transferir archivos' : modal ===
-          'extract' ? 'Extraer archivo' : modal === 'metadata' ? 'Editar tags del MKV' : modal ===
-          'remux' ? (currentAction()?.entries?.[0]?.name ?? 'MKVToolNix') : modal === 'disc' ? 'Del
-          disco a tu biblioteca' : modal === 'review' ? 'Elige las pistas definitivas' : modal ===
-          'settings' ? 'Tu servidor' : modal === 'mediainfo' ? 'MediaInfo rápido' : modal ===
-          'shortcuts' ? 'Muévete con el teclado' : 'Propiedades' }}
+          'extract' ? 'Extraer archivo' : modal === 'archive' ? 'Contenido del archivo' : modal ===
+          'metadata' ? 'Editar tags del MKV' : modal === 'remux' ?
+          (currentAction()?.entries?.[0]?.name ?? 'MKVToolNix') : modal === 'disc' ? 'Del disco a tu
+          biblioteca' : modal === 'review' ? 'Elige las pistas definitivas' : modal === 'settings' ?
+          'Tu servidor' : modal === 'mediainfo' ? 'MediaInfo rápido' : modal === 'shortcuts' ?
+          'Muévete con el teclado' : 'Propiedades' }}
         </h2>
       </div>
       <button
@@ -613,7 +616,70 @@
           placeholder="Solo si el archivo está protegido"
       /></label>
       <p class="field-help">No se guarda la contraseña en el historial.</p>
-      } @if(modal === 'metadata'){
+      <label class="checkbox-label"
+        ><input type="checkbox" [(ngModel)]="keepBroken" />Conservar archivos dañados</label
+      >
+      <p class="field-help">
+        Si alguna parte falla la comprobación CRC o está incompleta, se publica igualmente lo
+        recuperado en lugar de cancelar la extracción.
+      </p>
+      } @if(modal === 'archive'){ @let listing = archiveListing();
+      <div class="source-card">
+        <mx-icon name="FileArchive" [size]="26" />
+        <div>
+          <b>{{ currentAction()!.entries[0].name }}</b
+          ><small
+            >@if(listing && !listing.needsPassword){ {{ listing.total }} elementos · {{
+            bytes(listing.size ?? 0) }} sin comprimir @if(listing.encrypted){ · cifrado } } @else {
+            {{ display(currentAction()!.entries[0].location) }} }</small
+          >
+        </div>
+      </div>
+      @if(archiveLoading()){
+      <p class="muted"><mx-icon name="LoaderCircle" class="spinning" [size]="14" /> Leyendo…</p>
+      } @else if(listing?.needsPassword || listing?.encrypted){
+      <form class="archive-password" (submit)="$event.preventDefault(); loadArchive()">
+        <label
+          >Contraseña
+          <input
+            type="password"
+            name="archive-password"
+            [(ngModel)]="archivePassword"
+            autocomplete="off"
+            placeholder="El archivo cifra los nombres de sus ficheros"
+        /></label>
+        <button class="button compact secondary" type="submit">Abrir</button>
+      </form>
+      } @if(listing?.warning){
+      <p class="field-help warning-text">{{ listing!.warning }}</p>
+      } @if(listing && !listing.needsPassword){
+      <label class="archive-filter"
+        ><input
+          type="search"
+          placeholder="Filtrar por nombre…"
+          aria-label="Filtrar contenido"
+          [ngModel]="archiveFilter()"
+          (ngModelChange)="archiveFilter.set($event)"
+      /></label>
+      <ul class="archive-list" aria-label="Contenido del archivo">
+        @for(row of archiveRows(); track row.path){
+        <li [style.padding-left.rem]="0.5 + (archiveFilter() ? 0 : row.depth) * 1.1">
+          <mx-icon [name]="row.directory ? 'Folder' : 'File'" [size]="14" />
+          <span class="archive-name" [title]="row.path"
+            >{{ archiveFilter() ? row.path : row.name }}</span
+          >
+          @if(row.encrypted){<mx-icon name="LockKeyhole" [size]="12" />}
+          <span class="archive-size tabular">{{ row.directory ? '' : bytes(row.size) }}</span>
+        </li>
+        } @empty {
+        <li class="muted">Sin coincidencias.</li>
+        }
+      </ul>
+      @if(listing.truncated || archiveRows().length >= 2000){
+      <p class="field-help">
+        Se muestran los primeros elementos; usa el filtro para encontrar más.
+      </p>
+      } } } @if(modal === 'metadata'){
       <p class="muted">
         Los cambios se guardan directamente en el MKV original, sin remuxear el vídeo ni el audio.
       </p>
@@ -745,7 +811,7 @@
         }
       </dl>
       } @if(modal === 'settings'){
-      <p class="muted">Muxplorer 0.7.0 · Tus archivos se procesan en el servidor.</p>
+      <p class="muted">Muxplorer 0.8.0 · Tus archivos se procesan en el servidor.</p>
       <div class="tool-list">
         @if(api.system(); as system){@for(tool of toolKeys; track tool){
         <div class="tool-item">
@@ -864,9 +930,15 @@
       </button>
       <button class="button ghost" (click)="cancelPreparation()">Cancelar análisis</button>
       }@else{<button class="button secondary" (click)="close()" [disabled]="busy()">
-        {{ ['settings','properties','shortcuts','mediainfo'].includes(modal) ? 'Cerrar' : 'Cancelar'
-        }}</button
-      >}@if(!['settings','properties','shortcuts','mediainfo'].includes(modal)){<button
+        {{ ['settings','properties','shortcuts','mediainfo','archive'].includes(modal) ? 'Cerrar' :
+        'Cancelar' }}</button
+      >}@if(modal === 'archive'){<button
+        class="button primary"
+        (click)="extractFromViewer()"
+        [disabled]="archiveLoading()"
+      >
+        <mx-icon name="FileArchive" [size]="16" />Extraer…</button
+      >}@if(!['settings','properties','shortcuts','mediainfo','archive'].includes(modal)){<button
         class="button"
         [class.danger]="modal === 'delete'"
         [class.primary]="modal !== 'delete'"

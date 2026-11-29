@@ -219,7 +219,9 @@ export class Explorer {
                 entry.name,
               )
             ? 'remux'
-            : 'properties';
+            : /\.(rar|zip|7z|tar|tgz|001)$|\.tar\.(gz|xz)$/i.test(entry.name)
+              ? 'archive'
+              : 'properties';
       this.emit(action, [entry]);
     }
   }

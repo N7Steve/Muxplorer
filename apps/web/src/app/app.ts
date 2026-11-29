@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { DatePipe } from '@angular/common';
 import { A11yModule } from '@angular/cdk/a11y';
 import type {
+  ArchiveListing,
   Disc,
   Entry,
   Job,
@@ -26,6 +27,7 @@ type Dialog =
   | 'delete'
   | 'transfer'
   | 'extract'
+  | 'archive'
   | 'remux'
   | 'metadata'
   | 'mediainfo'
@@ -129,7 +131,23 @@ export class AppComponent {
   name = '';
   title = '';
   archivePassword = '';
+  keepBroken = false;
   createSubfolder = true;
+  readonly archiveListing = signal<ArchiveListing | null>(null);
+  readonly archiveLoading = signal(false);
+  readonly archiveFilter = signal('');
+  readonly archiveRows = computed(() => {
+    const listing = this.archiveListing();
+    const query = this.archiveFilter().trim().toLocaleLowerCase('es');
+    if (!listing) return [];
+    return listing.entries
+      .filter((entry) => !query || entry.path.toLocaleLowerCase('es').includes(query))
+      .slice(0, 2000)
+      .map((entry) => {
+        const parts = entry.path.split('/');
+        return { ...entry, name: parts.at(-1) ?? entry.path, depth: parts.length - 1 };
+      });
+  });
   transfer: 'copy' | 'move' = 'copy';
   readonly bytes = bytes;
   readonly display = displayLocation;
@@ -339,6 +357,7 @@ export class AppComponent {
     this.name = '';
     this.title = '';
     this.archivePassword = '';
+    this.keepBroken = false;
     this.picking.set(null);
     this.destination.set(
       action.destination ?? this.otherPanel()?.location() ?? { root: 'plex', path: '' },
@@ -353,7 +372,12 @@ export class AppComponent {
       this.dialog.set('transfer');
     } else if (action.action === 'properties' && action.entries.length)
       this.dialog.set('properties');
-    else if (action.action.startsWith('extract') && action.entries.length === 1) {
+    else if (action.action === 'archive' && action.entries.length === 1) {
+      this.archiveListing.set(null);
+      this.archiveFilter.set('');
+      this.dialog.set('archive');
+      await this.loadArchive();
+    } else if (action.action.startsWith('extract') && action.entries.length === 1) {
       this.name = action.entries[0].name.replace(
         /(\.part\d+)?\.(tar\.(gz|xz)|rar|zip|7z|tar|tgz|001)$/i,
         '',
@@ -475,6 +499,34 @@ export class AppComponent {
         })),
     );
   }
+  /** Lists the archive of the current action (asks again with the typed password). */
+  async loadArchive() {
+    const entry = this.currentAction()?.entries[0];
+    if (!entry || this.archiveLoading()) return;
+    this.archiveLoading.set(true);
+    this.error.set('');
+    try {
+      this.archiveListing.set(
+        await this.api.request<ArchiveListing>('archives/list', {
+          source: entry.location,
+          ...(this.archivePassword ? { password: this.archivePassword } : {}),
+        }),
+      );
+    } catch (error) {
+      this.error.set(error instanceof Error ? error.message : 'No se pudo leer el archivo.');
+    } finally {
+      this.archiveLoading.set(false);
+    }
+  }
+  /** From the archive viewer to the extract dialog, keeping the typed password. */
+  extractFromViewer() {
+    const action = this.currentAction();
+    if (!action) return;
+    const password = this.archivePassword;
+    void this.onAction({ ...action, action: 'extract' }).then(() => {
+      this.archivePassword = password;
+    });
+  }
   close() {
     if (this.busy() && !this.mediaOpening()) return;
     this.openingRequest?.abort();
@@ -557,6 +609,7 @@ export class AppComponent {
             destination: this.destination(),
             ...(this.createSubfolder ? { folder: this.name } : {}),
             ...(this.archivePassword ? { password: this.archivePassword } : {}),
+            ...(this.keepBroken ? { keepBroken: true } : {}),
           });
           message = 'Extracción añadida a operaciones';
           break;

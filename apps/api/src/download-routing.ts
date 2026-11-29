@@ -1,13 +1,51 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { extname } from 'node:path';
-import type { DownloadAccountProvider, DownloadLinkCheck } from '@muxplorer/shared';
+import type {
+  BuiltinDownloadAccountProvider,
+  DownloadAccountProvider,
+  DownloadCaptcha,
+  DownloadCrawledItem,
+  DownloadCrawlResult,
+  DownloadLinkCheck,
+} from '@muxplorer/shared';
 import { DownloadHosts, nativeHost } from './download-hosts';
 import { DownloadAccounts } from './download-accounts';
 import { freeDownload, type FreeFlowIO } from './download-free';
-import { type DownloadProvider, HostDownloadError } from './download-provider';
+import { downloadPart, nameFromLink } from './download-parts';
+import {
+  type CrawlRequest,
+  type DownloadProvider,
+  HostDownloadError,
+  ProviderError,
+} from './download-provider';
 import { GopeedDownloadProvider } from './gopeed';
+import { decryptCnl, JDownloaderEngine } from './jdownloader';
 import { MegaDownloads, megaHost } from './mega-downloads';
 import { safeName } from './paths';
+
+const BUILTIN_PROVIDERS = new Set<string>([
+  '1fichier',
+  '1fichier-web',
+  'mega',
+  'real-debrid',
+  'terabox',
+  'nitroflare',
+  'rapidgator',
+  'katfile',
+]);
+
+function isBuiltinProvider(
+  provider: DownloadAccountProvider,
+): provider is BuiltinDownloadAccountProvider {
+  return BUILTIN_PROVIDERS.has(provider);
+}
+
+function hostLabelFromUrl(raw: string): string {
+  const parsed = URL.parse(raw);
+  if (!parsed) return 'Enlace';
+  if (parsed.protocol === 'magnet:') return 'BitTorrent';
+  return parsed.hostname.replace(/^www\./, '') || 'Enlace';
+}
 
 // Host pages (XFileSharing & co.) use paths without a file extension, or web pages.
 const looksLikePage = (url: URL) => {
@@ -25,9 +63,24 @@ export class DownloadRouting implements DownloadProvider {
     private readonly gopeed: GopeedDownloadProvider,
     private readonly mega: MegaDownloads,
     private readonly accounts: DownloadAccounts,
+    @Optional() private readonly jd?: JDownloaderEngine,
   ) {}
 
   private readonly hosts = new DownloadHosts();
+
+  async supportedHosts(): Promise<string[]> {
+    if (!this.jd?.enabled()) return [];
+    if (!this.jd.ready()) {
+      void this.jd.ensureStarted();
+      const ready = await Promise.race([this.jd.ensureStarted(), delay(1500).then(() => false)]);
+      if (!ready) return [];
+    }
+    return this.jd.supportedHosts();
+  }
+
+  connectorVersion(): string | undefined {
+    return this.jd?.version();
+  }
 
   async saveAccount(input: Parameters<DownloadAccounts['save']>[0]) {
     const accounts = this.accounts.save(input);
@@ -35,13 +88,17 @@ export class DownloadRouting implements DownloadProvider {
   }
 
   checkAccount(id: string) {
-    return this.accounts.check(id, (account) =>
-      account.provider === 'mega' ? this.mega.verify(account) : this.hosts.verify(account),
-    );
+    return this.accounts.check(id, async (account) => {
+      if (account.provider === 'mega') return this.mega.verify(account);
+      if (this.jd?.enabled()) return this.jd.verifyAccount(account);
+      if (isBuiltinProvider(account.provider)) return this.hosts.verify(account);
+      return 'unavailable';
+    });
   }
 
   removeAccount(id: string) {
     this.hosts.forget(id);
+    void this.jd?.removeAccount(id);
     return this.accounts.remove(id);
   }
 
@@ -51,12 +108,16 @@ export class DownloadRouting implements DownloadProvider {
     if (accountId && !account)
       throw new BadRequestException('La cuenta seleccionada ya no existe.');
     const host = megaHost(source.hostname) ? 'mega' : nativeHost(source.hostname);
-    if (
-      account &&
-      (!['http:', 'https:'].includes(source.protocol) ||
-        (account.provider !== 'real-debrid' && providerHost(account.provider) !== host))
-    )
-      throw new BadRequestException('La cuenta seleccionada no admite este enlace.');
+    if (account) {
+      if (!['http:', 'https:'].includes(source.protocol))
+        throw new BadRequestException('La cuenta seleccionada no admite este enlace.');
+      if (isBuiltinProvider(account.provider)) {
+        if (account.provider !== 'real-debrid' && providerHost(account.provider) !== host)
+          throw new BadRequestException('La cuenta seleccionada no admite este enlace.');
+      } else if (megaHost(source.hostname)) {
+        throw new BadRequestException('La cuenta seleccionada no admite este enlace.');
+      }
+    }
     if (
       host === 'mega' &&
       (!account || account.provider === 'mega') &&
@@ -152,14 +213,27 @@ export class DownloadRouting implements DownloadProvider {
   }
 
   async list() {
-    return [...(await this.gopeed.list()), ...this.mega.list()];
+    return [
+      ...(await this.gopeed.list()),
+      ...this.mega.list(),
+      ...(this.jd ? await this.jd.list() : []),
+    ];
   }
 
   async get(id: string) {
+    if (this.jd?.ownsTaskId(id)) return this.jd.get(id);
     return id.startsWith('mega-') ? this.mega.get(id) : this.gopeed.get(id);
   }
 
   async add(url: string, id: string, accountId?: string) {
+    if (this.jd?.handlesUrl(url)) {
+      this.validate(url, accountId);
+      try {
+        return await this.jd.add(url, id);
+      } catch (error) {
+        if (!(error instanceof ProviderError)) throw error;
+      }
+    }
     try {
       return await this.route(url, accountId, async (source, mega, selected) => {
         if (mega) {
@@ -218,6 +292,26 @@ export class DownloadRouting implements DownloadProvider {
   }
 
   async check(url: string, accountId?: string): Promise<DownloadLinkCheck> {
+    if (this.jd?.handlesUrl(url)) {
+      try {
+        this.validate(url, accountId);
+        const { handled } = await this.jd.crawlUrls([url], undefined, 15_000);
+        if (handled.length === 1) return handled[0].check;
+        if (handled.length > 1) {
+          const total = handled.reduce((sum, item) => sum + (item.check.total ?? 0), 0);
+          return {
+            status: 'online',
+            name: handled[0].check.name,
+            total: total > 0 ? total : undefined,
+            message: `Contenedor o carpeta con ${handled.length} enlaces detectados.`,
+          };
+        }
+      } catch (error) {
+        if (error instanceof BadRequestException) {
+          return { status: 'unknown', message: error.message };
+        }
+      }
+    }
     try {
       return await this.route<DownloadLinkCheck>(url, accountId, async (source, mega, selected) => {
         if (mega) {
@@ -341,19 +435,97 @@ export class DownloadRouting implements DownloadProvider {
     }
   }
 
+  async crawl(request: CrawlRequest): Promise<DownloadCrawlResult> {
+    const cnlUrls = request.cnl ? decryptCnl(request.cnl) : [];
+    const inputUrls = [...new Set([...(request.urls ?? []), ...cnlUrls])];
+    const items: DownloadCrawledItem[] = [];
+
+    if (request.container) {
+      if (!this.jd?.enabled())
+        throw new BadRequestException(
+          'El motor JDownloader no está activo para abrir contenedores.',
+        );
+      const fromContainer = await this.jd.crawlContainer(
+        request.container.dataBase64,
+        request.container.name,
+      );
+      items.push(...fromContainer.map((item) => this.decorateCrawled(item)));
+    }
+
+    if (inputUrls.length) {
+      const { handled, passthrough } = this.jd?.enabled()
+        ? await this.jd.crawlUrls(inputUrls, request.password)
+        : { handled: [], passthrough: inputUrls };
+
+      for (const item of handled) items.push(this.decorateCrawled(item));
+
+      const concurrency = 4;
+      const checkedPassthrough = new Array<DownloadCrawledItem>(passthrough.length);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < passthrough.length) {
+          const index = cursor++;
+          const targetUrl = passthrough[index];
+          const check = await this.check(targetUrl, request.accountId);
+          checkedPassthrough[index] = this.decorateCrawled({
+            url: targetUrl,
+            host: hostLabelFromUrl(targetUrl),
+            check,
+          });
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, passthrough.length) }, () => worker()),
+      );
+      items.push(...checkedPassthrough);
+    }
+
+    return { items };
+  }
+
+  private decorateCrawled(item: DownloadCrawledItem): DownloadCrawledItem {
+    const rawName = item.check.name ?? nameFromLink(item.url);
+    const cleanName = this.displayName(rawName);
+    return {
+      url: item.url,
+      host: item.host === '__directhttp__' ? hostLabelFromUrl(item.url) : item.host,
+      check: {
+        ...item.check,
+        name: cleanName,
+        multipart: cleanName ? downloadPart(cleanName) : undefined,
+      },
+    };
+  }
+
+  globalCaptchas(): Promise<DownloadCaptcha[]> {
+    return this.jd ? this.jd.globalCaptchas() : Promise.resolve([]);
+  }
+
+  answerCaptcha(captchaId: string, answer: string): Promise<boolean> {
+    return this.jd ? this.jd.solveCaptcha(captchaId, answer) : Promise.resolve(false);
+  }
+
+  skipCaptcha(captchaId: string): Promise<boolean> {
+    return this.jd ? this.jd.skipCaptcha(captchaId) : Promise.resolve(false);
+  }
+
   pause(id: string) {
+    if (this.jd?.ownsTaskId(id)) return this.jd.pause(id);
     return id.startsWith('mega-') ? this.mega.pause(id) : this.gopeed.pause(id);
   }
 
   resume(id: string) {
+    if (this.jd?.ownsTaskId(id)) return this.jd.resume(id);
     return id.startsWith('mega-') ? this.mega.resume(id) : this.gopeed.resume(id);
   }
 
   remove(id: string) {
+    if (this.jd?.ownsTaskId(id)) return this.jd.remove(id);
     return id.startsWith('mega-') ? this.mega.remove(id) : this.gopeed.remove(id);
   }
 
   cancel(id: string) {
+    if (this.jd?.ownsTaskId(id)) return this.jd.cancel(id);
     return this.remove(id);
   }
 }

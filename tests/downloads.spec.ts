@@ -18,9 +18,14 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
 
   // Ajustes separados
   await page.getByRole('tab', { name: /Ajustes/ }).click();
+  await expect(page.getByText(/Extensión del navegador \(Firefox y Chrome\)/)).toBeVisible();
+  await expect(page.getByText(/Conectores JDownloader/)).toBeVisible();
   await page.getByRole('button', { name: 'Añadir cuenta' }).click();
   const accountDialog = page.getByRole('dialog');
   const provider = accountDialog.getByRole('combobox', { name: 'Proveedor' });
+  await provider.selectOption('__custom__');
+  await expect(accountDialog.getByLabel('Dominio del sitio')).toBeVisible();
+  await expect(accountDialog.getByLabel(/Usuario o correo/)).toBeVisible();
   await provider.selectOption('1fichier-web');
   await expect(accountDialog.getByLabel(/Correo de 1fichier/)).toBeVisible();
   await expect(accountDialog.getByLabel('Contraseña', { exact: true })).toBeVisible();
@@ -115,14 +120,22 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   await expect(queue.getByText('Paquete incompleto · 1 pendientes')).toBeVisible();
   await queue.getByRole('button', { name: /browser\.rar/ }).click();
   await expect(queue.getByText('browser.part03.rar', { exact: true })).toBeVisible();
-  const slow = page.getByRole('listitem').filter({ hasText: 'slow.bin' }).first();
+  // Loose links added together form one collapsible package with its total progress.
+  const batch = queue.getByRole('button', { name: /2 enlaces/ });
+  await expect(batch).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('progressbar', { name: /Progreso de .*2 enlaces/ })).toBeVisible();
+  await batch.click();
+  const parts = queue.getByRole('list', { name: /Partes de .*2 enlaces/ });
+  const slow = parts.getByRole('listitem').filter({ hasText: 'slow.bin' });
   await expect(slow.getByText('Descargando')).toBeVisible({ timeout: 15_000 });
   await expect(slow.getByText(/Restan/)).toBeVisible({ timeout: 15_000 });
-  await expect(slow.getByRole('combobox', { name: 'Prioridad de slow.bin' })).toHaveValue('normal');
-  await expect(slow.getByRole('button', { name: 'Bajar' })).toBeVisible();
+  await expect(queue.getByRole('combobox', { name: /Prioridad de .*2 enlaces/ })).toHaveValue(
+    'normal',
+  );
+  await expect(page.getByRole('combobox', { name: 'Descargas en paralelo' })).toHaveValue(/: 3$/);
   await slow.getByRole('button', { name: 'Pausar', exact: true }).click();
   await expect(slow.getByText('En pausa')).toBeVisible({ timeout: 15_000 });
-  const result = page.getByRole('listitem').filter({ hasText: 'browser.txt' });
+  const result = parts.getByRole('listitem').filter({ hasText: 'browser.txt' });
   await expect(result.getByText('Completada')).toBeVisible({ timeout: 15_000 });
 
   await page.getByRole('button', { name: 'Explorador', exact: true }).click();
@@ -133,6 +146,7 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   await page.getByRole('tab', { name: /Ajustes/ }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByRole('tab', { name: /Cola/ }).click();
+  if ((await batch.getAttribute('aria-expanded')) === 'false') await batch.click();
   await result.getByRole('button', { name: 'Abrir en el explorador' }).click();
   const selected = page
     .locator('mx-explorer')

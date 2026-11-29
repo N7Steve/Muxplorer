@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, randomUUID } from 'node:crypto';
 import {
   mkdir,
   mkdtemp,
@@ -28,6 +28,7 @@ import { DownloadAccounts } from '../src/download-accounts';
 import { DownloadHosts } from '../src/download-hosts';
 import { FichierWebsite } from '../src/fichier-website';
 import { DownloadRouting } from '../src/download-routing';
+import { decryptCnl, jdHostForProvider } from '../src/jdownloader';
 import { MegaDownloads } from '../src/mega-downloads';
 
 test('Gopeed v1.9.3 REST contract, credentials, failures and missing tasks', async (t) => {
@@ -1178,4 +1179,211 @@ test('the queue runs downloads by priority and order within the active limit', a
   assert.equal(service.get(ids[0]).status, 'paused');
   assert.equal(service.get(ids[0]).queued, undefined);
   assert.deepEqual(service.get(ids[0]).actions, ['resume', 'cancel']);
+
+  // Links added together form one package that lists and moves as a unit.
+  const pkg = { id: randomUUID(), name: 'Temporada 1' };
+  const members = [randomUUID(), randomUUID()];
+  await service.add(
+    members.map((id, index) => ({
+      id,
+      url: `https://fixture.invalid/s01e0${index}.mkv`,
+      package: pkg,
+    })),
+  );
+  await service.refresh();
+  const packaged = service.list(0, 30).groups.find((group) => group.name === 'Temporada 1');
+  assert.deepEqual(
+    packaged?.tasks.map((task) => task.id),
+    members,
+  );
+  assert.equal(packaged?.expected, undefined);
+  await service.move([members[1]], 'top');
+  // The whole package moves to the top of the normal band, after the high-priority download.
+  assert.deepEqual(
+    service
+      .list(0, 30)
+      .groups.slice(0, 2)
+      .map((group) => group.tasks.map((task) => task.id)),
+    [[ids[2]], members],
+  );
+  assert.deepEqual(
+    service
+      .list(0, 30)
+      .groups.filter((group) => group.tasks.length > 1)
+      .map((g) => g.name),
+    ['Temporada 1'],
+  );
+  service.setMaxActive(15);
+  assert.equal(service.maxActive(), 15);
+});
+
+test('JDownloader global connectors: Click-n-Load v2, custom accounts, Turnstile/Click CAPTCHAs and global CAPTCHAs', async (t) => {
+  // 1. Provider domain mapping
+  assert.equal(jdHostForProvider('1fichier'), '1fichier.com');
+  assert.equal(jdHostForProvider('1fichier-web'), '1fichier.com');
+  assert.equal(jdHostForProvider('https://www.FileQ.net/folder'), 'fileq.net');
+  assert.equal(jdHostForProvider('alldebrid.com'), 'alldebrid.com');
+
+  // 2. Click'n'Load v2 AES-128-CBC decryption
+  const hexKey = '31323334353637383930616263646566';
+  const keyBuf = Buffer.from(hexKey, 'hex');
+  const plainLinks = 'https://fileq.net/part1.rar\r\nhttps://katfile.com/part2.rar\0\0\0\0';
+  const padded = Buffer.alloc(Math.ceil(Buffer.byteLength(plainLinks) / 16) * 16);
+  padded.write(plainLinks, 'utf8');
+  const cipher = createCipheriv('aes-128-cbc', keyBuf, keyBuf);
+  cipher.setAutoPadding(false);
+  const crypted = Buffer.concat([cipher.update(padded), cipher.final()]).toString('base64');
+  const decrypted = decryptCnl({
+    jk: `function f(){ return '${hexKey}'; }`,
+    crypted,
+    urls: 'https://1fichier.com/?extra',
+  });
+  assert.deepEqual(decrypted, [
+    'https://1fichier.com/?extra',
+    'https://fileq.net/part1.rar',
+    'https://katfile.com/part2.rar',
+  ]);
+
+  // 3. Active JDownloader tasks with Turnstile/Click CAPTCHAs & global LinkGrabber CAPTCHAs
+  const root = await mkdtemp(path.join(os.tmpdir(), 'mux-jd-unit-'));
+  class IsolatedVolume extends DownloadPublication {
+    override async staging() {
+      return root;
+    }
+    override async cleanPrepared() {}
+  }
+  const files = new IsolatedVolume(new Files(new Paths(), new Processes()));
+  const tasks = new Map<string, EngineTask>();
+  const solvedCaptchas: { id: string; answer: string }[] = [];
+  const skippedCaptchas: string[] = [];
+  let globalList = [
+    {
+      id: '9001',
+      type: 'turnstile' as const,
+      origin: 'https://fileq.net',
+      pageUrl: 'https://fileq.net/dl/xyz',
+      host: 'fileq.net',
+      sitekey: '0x4AAAAAABi3ASJw5OkvrA5n',
+      expires: new Date(Date.now() + 60_000).toISOString(),
+    },
+  ];
+  const provider = {
+    async info() {
+      return { version: '1.9.3' };
+    },
+    async list() {
+      return [...tasks.values()];
+    },
+    async get(id: string) {
+      return tasks.get(id) ?? null;
+    },
+    async add(_url: string, id: string) {
+      const engineId = 'jd-555';
+      tasks.set(engineId, {
+        id: engineId,
+        requestId: id,
+        status: 'running',
+        downloaded: 0,
+        speed: 0,
+        manual: {
+          url: 'https://fileq.net/f1',
+          host: 'fileq.net',
+          state: 'captcha',
+          message: 'Esperando CAPTCHA',
+          captcha: {
+            id: '777',
+            type: 'click',
+            origin: 'https://fileq.net',
+            host: 'fileq.net',
+            image: 'data:image/png;base64,iVBORw0KGgo=',
+            singleClick: true,
+            expires: new Date(Date.now() + 60_000).toISOString(),
+          },
+        },
+      });
+      return engineId;
+    },
+    async addManual(_url: string, id: string) {
+      const task = fixture(id, 'running');
+      tasks.set(task.id, task);
+      return task.id;
+    },
+    async globalCaptchas() {
+      return globalList;
+    },
+    async answerCaptcha(captchaId: string, answer: string) {
+      solvedCaptchas.push({ id: captchaId, answer });
+      if (captchaId === '777') {
+        const current = tasks.get('jd-555');
+        if (current) tasks.set('jd-555', { ...current, manual: undefined });
+        return true;
+      }
+      if (captchaId === '9001') {
+        globalList = [];
+        return true;
+      }
+      return false;
+    },
+    async skipCaptcha(captchaId: string) {
+      skippedCaptchas.push(captchaId);
+      globalList = globalList.filter((item) => item.id !== captchaId);
+      return true;
+    },
+    async pause() {},
+    async resume() {},
+    async cancel(id: string) {
+      tasks.delete(id);
+    },
+    async remove(id: string) {
+      tasks.delete(id);
+    },
+  };
+
+  const store = new Store(root);
+  const accounts = new DownloadAccounts(store);
+  const [customAcc] = accounts.save({
+    provider: 'fileq.net',
+    label: 'FileQ Premium',
+    email: 'steve',
+    secret: 'top-secret',
+  });
+  assert.equal(customAcc.provider, 'fileq.net');
+  assert.equal(accounts.get(customAcc.id).secret, 'top-secret');
+
+  const service = new Downloads(store, files, provider, 'http://engine', 'token');
+  t.after(async () => {
+    await service.onModuleDestroy();
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await service.refresh();
+  const pageBefore = service.list(0, 30);
+  assert.equal(pageBefore.captchas?.length, 1);
+  assert.equal(pageBefore.captchas?.[0].sitekey, '0x4AAAAAABi3ASJw5OkvrA5n');
+
+  const taskId = randomUUID();
+  await service.add([{ id: taskId, url: 'https://fileq.net/f1', name: 'Archive.part16.rar' }]);
+  await service.refresh();
+
+  const view = service.get(taskId);
+  assert.equal(view.status, 'manual');
+  assert.equal(view.manual?.captcha?.type, 'click');
+  assert.equal(view.manual?.captcha?.id, '777');
+
+  await service.answer(taskId, '777', '{"x":42,"y":84}');
+  await service.refresh();
+  assert.equal(service.get(taskId).status, 'running');
+  assert.equal(service.get(taskId).manual, undefined);
+
+  await service.answerGlobal('9001', 'cf-turnstile-token');
+  await service.refresh();
+  assert.equal(service.list(0, 30).captchas, undefined);
+  assert.deepEqual(solvedCaptchas, [
+    { id: '777', answer: '{"x":42,"y":84}' },
+    { id: '9001', answer: 'cf-turnstile-token' },
+  ]);
+
+  await service.skipGlobal('9999');
+  assert.deepEqual(skippedCaptchas, ['9999']);
 });

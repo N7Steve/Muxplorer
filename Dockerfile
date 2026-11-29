@@ -33,20 +33,30 @@ ARG MKVTOOLNIX_VERSION=103.0-0~debian12bunkus01
 ARG MKVTOOLNIX_SHA256=0b5d6ad3ad129d5df1d8eb6075826430e51bf1008d6a1e0fcfab4bdc5fc1307e
 RUN curl --retry 3 -fL "https://mkvtoolnix.download/debian/pool/bookworm/main/m/mkvtoolnix/mkvtoolnix_${MKVTOOLNIX_VERSION}_amd64.deb" -o mkvtoolnix.deb && echo "$MKVTOOLNIX_SHA256  mkvtoolnix.deb" | sha256sum -c -
 
+FROM debian:bookworm-slim AS jdownloader
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates subversion openjdk-17-jdk-headless ant python3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+ARG JD_AWU_REV=4853
+ARG JD_SVN_REV=54208
+COPY docker/jdownloader-build.sh docker/jdownloader-patch.py ./
+RUN bash ./jdownloader-build.sh
+
 FROM node:24-bookworm-slim AS production
 LABEL org.opencontainers.image.source="https://github.com/N7Steve/Muxplorer" \
       org.opencontainers.image.title="Muxplorer"
 COPY --from=tools /build/mkvtoolnix.deb /tmp/mkvtoolnix.deb
 COPY --from=tools /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-RUN sed -i 's,http://deb.debian.org,https://deb.debian.org,g' /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends /tmp/mkvtoolnix.deb mediainfo ca-certificates libavcodec59 libexpat1 libssl3 zlib1g tini && rm /tmp/mkvtoolnix.deb && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's,http://deb.debian.org,https://deb.debian.org,g' /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends /tmp/mkvtoolnix.deb mediainfo openjdk-17-jre-headless ca-certificates libavcodec59 libexpat1 libssl3 zlib1g tini && rm /tmp/mkvtoolnix.deb && rm -rf /var/lib/apt/lists/*
 COPY --from=tools /install/ /
 COPY --from=tools /build/sevenzip/7zz /usr/local/bin/7zz
 COPY --from=tools /licenses/ /app/licenses/
-RUN ldconfig && mkdir -p /config/makemkv/.MakeMKV /data/downloads /data/plex && chown -R 1000:1000 /config
+COPY --from=jdownloader /install/app/jdownloader/ /app/jdownloader/
+COPY --from=jdownloader /licenses/jdownloader/ /app/licenses/jdownloader/
+RUN ldconfig && mkdir -p /config/makemkv/.MakeMKV /config/jdownloader /data/downloads /data/plex && chown -R 1000:1000 /config
 WORKDIR /app
 COPY --from=build /production/ ./api/
 COPY --from=build /src/apps/web/dist/browser/ ./web/
-ENV NODE_ENV=production PORT=8098 CONFIG_DIR=/config DOWNLOADS_ROOT=/data/downloads PLEX_ROOT=/data/plex WEB_DIR=/app/web MAKEMKV_HOME=/config/makemkv TZ=Europe/Madrid LANG=C.UTF-8 LC_ALL=C.UTF-8
+ENV NODE_ENV=production PORT=8098 CONFIG_DIR=/config DOWNLOADS_ROOT=/data/downloads PLEX_ROOT=/data/plex WEB_DIR=/app/web MAKEMKV_HOME=/config/makemkv JDOWNLOADER_HOME=/app/jdownloader TZ=Europe/Madrid LANG=C.UTF-8 LC_ALL=C.UTF-8
 USER 1000:1000
 RUN test -x /usr/bin/makemkvcon && makemkvcon -r --noscan --cache=1 info disc:9999 > /tmp/makemkv-check.txt 2>&1; result=$?; case "$result" in 0|1|10|253) ;; *) cat /tmp/makemkv-check.txt; exit 1 ;; esac; grep -q 'MakeMKV v' /tmp/makemkv-check.txt && rm /tmp/makemkv-check.txt
 EXPOSE 8098

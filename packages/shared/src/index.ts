@@ -37,20 +37,32 @@ export interface Download {
   result?: Location;
   destination?: Location;
   multipart?: DownloadPart & { expected: number };
+  /** Links added together (folder, batch) that the queue shows as one package. */
+  package?: DownloadPackage;
   /** Present while a free download runs on the host (JDownloader style). */
   manual?: DownloadManual;
 }
-/** A CAPTCHA that the server needs answered to continue a free download. */
+/** A CAPTCHA that the server needs answered to continue a download, link check or login. */
 export interface DownloadCaptcha {
   id: string;
-  /** Widgets must be solved on the host's own origin (browser extension); images anywhere. */
-  type: 'turnstile' | 'recaptcha' | 'hcaptcha' | 'image';
+  /** Widgets must be solved on the host's own origin (browser extension); images/clicks anywhere. */
+  type: 'turnstile' | 'recaptcha' | 'hcaptcha' | 'cutcaptcha' | 'image' | 'click';
   origin: string;
+  /** Full page URL on the host domain so widgets see the exact expected path. */
+  pageUrl?: string;
+  host?: string;
   sitekey?: string;
+  apiKey?: string;
+  enterprise?: boolean;
+  invisible?: boolean;
+  v3?: boolean;
+  stoken?: string;
   action?: string;
   cdata?: string;
-  /** data: URI of an image CAPTCHA. */
+  /** data: URI of an image or click CAPTCHA. */
   image?: string;
+  explain?: string;
+  singleClick?: boolean;
   expires: string;
 }
 export interface DownloadManual {
@@ -62,7 +74,7 @@ export interface DownloadManual {
   until?: string;
   captcha?: DownloadCaptcha;
 }
-export type DownloadAccountProvider =
+export type BuiltinDownloadAccountProvider =
   | '1fichier'
   | '1fichier-web'
   | 'mega'
@@ -71,6 +83,7 @@ export type DownloadAccountProvider =
   | 'nitroflare'
   | 'rapidgator'
   | 'katfile';
+export type DownloadAccountProvider = BuiltinDownloadAccountProvider | (string & {});
 export type DownloadAccountStatus =
   | 'unchecked'
   | 'connected'
@@ -97,10 +110,22 @@ export interface DownloadLinkCheck {
   message?: string;
   multipart?: DownloadPart;
 }
+export interface DownloadCrawledItem {
+  url: string;
+  host: string;
+  check: DownloadLinkCheck;
+}
+export interface DownloadCrawlResult {
+  items: DownloadCrawledItem[];
+}
 export interface DownloadPart {
   key: string;
   name: string;
   part: number;
+}
+export interface DownloadPackage {
+  id: string;
+  name: string;
 }
 export interface DownloadGroup {
   id: string;
@@ -113,9 +138,13 @@ export interface DownloadGroup {
 }
 export interface DownloadSettings {
   destination: Location;
-  /** Downloads that Gopeed runs at the same time; the rest wait in queue order. */
+  /** Downloads that run at the same time; the rest wait in queue order. */
   maxActive: number;
   accounts: DownloadAccount[];
+  /** All hoster and multihoster domains supported by the embedded JDownloader engine. */
+  supportedHosts?: string[];
+  /** Revision of the embedded JDownloader engine when active. */
+  connectorVersion?: string;
 }
 export interface DownloadCounts {
   all: number;
@@ -137,6 +166,8 @@ export interface DownloadsPage {
   active?: number;
   speed?: number;
   counts?: DownloadCounts;
+  /** Pending global CAPTCHAs (e.g. LinkGrabber folder decryption or account login). */
+  captchas?: DownloadCaptcha[];
 }
 export interface DownloadBulkResult {
   ok: number;
@@ -272,6 +303,25 @@ export interface Job {
   awaitingReview?: ReviewFile[];
   awaitingDisc?: Disc;
   dismissed?: boolean;
+}
+export interface ArchiveEntry {
+  path: string;
+  directory: boolean;
+  size: number;
+  packed?: number;
+  modified?: string;
+  encrypted?: boolean;
+}
+export interface ArchiveListing {
+  entries: ArchiveEntry[];
+  /** Entries in the archive; `entries` stops at a safe display limit. */
+  total: number;
+  truncated: boolean;
+  size?: number;
+  encrypted?: boolean;
+  /** The archive encrypts its file names: a password is needed to list it. */
+  needsPassword?: boolean;
+  warning?: string;
 }
 export interface ToolStatus {
   available: boolean;

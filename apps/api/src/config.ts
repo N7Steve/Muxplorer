@@ -19,6 +19,8 @@ const env = z
     GOPEED_URL: z.string().default(''),
     GOPEED_API_TOKEN: z.string().default(''),
     GOPEED_STAGING_DIR: z.string().default('/download-staging'),
+    JDOWNLOADER_HOME: z.string().default('/app/jdownloader'),
+    JAVA_BIN: z.string().default('java'),
     MAKEMKV_HOME: z.string().optional(),
     LICENSE_FILE: z.string().default('/app/licenses/makemkv.txt'),
   })

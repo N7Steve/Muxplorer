@@ -130,6 +130,10 @@ export class ApiController implements OnModuleInit {
     if (data.kind === 'delete' && !data.confirmed) problem('Confirma la eliminación.');
     return this.jobs.enqueue(data.kind, data, data.sources, data.destination);
   }
+  @Post('archives/list') listArchive(@Body() body: unknown) {
+    const data = contract.parse(contract.archiveList, body);
+    return this.archives.list(data.source, data.password);
+  }
   @Post('archives/extract') extract(@Body() body: unknown) {
     const data = contract.parse(contract.extract, body);
     const persisted = { ...data };

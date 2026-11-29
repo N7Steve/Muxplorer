@@ -1,6 +1,6 @@
 import type {
+  BuiltinDownloadAccountProvider,
   DownloadAccount,
-  DownloadAccountProvider,
   DownloadAccountStatus,
 } from '@muxplorer/shared';
 import { z } from 'zod';
@@ -9,7 +9,7 @@ import { fetchPage, fichierCheck, parseHostPage, xfsCheck } from './download-pag
 import { FichierWebsite } from './fichier-website';
 
 type Credentials = DownloadAccount & { secret: string };
-type NativeHost = Exclude<DownloadAccountProvider, 'mega' | 'real-debrid' | '1fichier-web'>;
+type NativeHost = Exclude<BuiltinDownloadAccountProvider, 'mega' | 'real-debrid' | '1fichier-web'>;
 type Json = Record<string, unknown>;
 type PublicLink =
   | { link: string; name?: string; total?: number }

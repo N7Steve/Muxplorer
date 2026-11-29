@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, symlink, rm, link } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { Paths, relativePath, safeName } from '../src/paths';
-import { validateArchiveListing } from '../src/archives';
+import { parseArchiveListing, validateArchiveListing } from '../src/archives';
 import { parse } from '../src/contracts';
 import { location } from '../src/contracts';
 for (const value of [
@@ -77,5 +77,23 @@ test('archive preflight rejects traversal, absolute paths and links', () => {
     assert.throws(() => validateArchiveListing(listing));
   assert.doesNotThrow(() =>
     validateArchiveListing('Path = Movie/sub.srt\nSize = 42\n\nPath = Movie\nFolder = +'),
+  );
+});
+
+test('archive listings expose files and folders for the viewer', () => {
+  const listing = [
+    'Path = Season 1\nFolder = +\nSize = 0\nAttributes = D',
+    'Path = Season 1/e01.mkv\nFolder = -\nSize = 1048576\nPacked Size = 1000000\nModified = 2026-01-02 10:00:00\nEncrypted = +',
+    'Path = readme.txt\nSize = 12\nAttributes = -rw-r--r--',
+  ].join('\n\n');
+  const { entries, total } = parseArchiveListing(listing);
+  assert.equal(total, 3);
+  assert.deepEqual(
+    entries.map((entry) => [entry.path, entry.directory, entry.size, !!entry.encrypted]),
+    [
+      ['Season 1', true, 0, false],
+      ['Season 1/e01.mkv', false, 1048576, true],
+      ['readme.txt', false, 12, false],
+    ],
   );
 });
