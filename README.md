@@ -58,19 +58,28 @@ Límites que dependen del alojamiento y no de Muxplorer:
 - Sin cuenta se aplican sus esperas, límites y CAPTCHA. reCAPTCHA y hCaptcha se resuelven con la extensión del navegador (`apps/extension`); los de imagen, en la propia descarga. Cloudflare Turnstile y CutCaptcha no se pueden resolver a mano en JDownloader: esos sitios necesitan una cuenta prémium o Debrid.
 - Algunos, como 1fichier, rechazan las IP de VPN, proxy o centro de datos. Muxplorer muestra ese motivo; el servidor debe salir a Internet con una IP doméstica.
 
-Todas las transferencias se preparan en `gopeed_staging`. Muxplorer verifica el resultado y lo publica en la carpeta seleccionada mediante un renombrado atómico con sufijo si hay colisión. La operación necesita espacio para una copia en el destino. En BitTorrent, la publicación termina el seeding. **Eliminar** retira el registro y conserva el contenido publicado.
+Todas las transferencias se preparan en una carpeta temporal privada (`/download-staging`): el volumen `gopeed_staging` en `docker-compose.yml` y el dataset `StevePool/muxplorer-staging` en TrueNAS. Muxplorer verifica el resultado y lo publica en la carpeta seleccionada mediante un renombrado atómico con sufijo si hay colisión. La operación necesita espacio para una copia en el destino. En BitTorrent, la publicación termina el seeding. **Eliminar** retira el registro y conserva el contenido publicado.
 
 El volumen `/config` contiene el historial, los ajustes, las credenciales cifradas y su clave local. Conserva el volumen completo para mantener el acceso a tus cuentas al actualizar. Introduce las credenciales desde una conexión HTTPS al servidor.
 
-Las descargas continúan con el navegador cerrado. Muxplorer vigila JDownloader y lo reinicia si falla; si Gopeed no responde, solo esperan los torrents. Mientras una descarga está viva, su enlace se guarda cifrado para poder recuperarla. JDownloader guarda sus propios registros en `/config/jd2/logs`. Conserva `/config`, `gopeed_storage` y `gopeed_staging` al actualizar. Gopeed carece de puerto publicado y NestJS se autentica por token. Gopeed puede alcanzar los destinos permitidos por la conectividad saliente del host, incluidas las redirecciones y los trackers. En despliegues con restricciones de salida, aplica esas reglas también al contenedor.
+Las descargas continúan con el navegador cerrado. Muxplorer vigila JDownloader y lo reinicia si falla; si Gopeed no responde, solo esperan los torrents. Mientras una descarga está viva, su enlace se guarda cifrado para poder recuperarla. JDownloader guarda sus propios registros en `/config/jd2/logs`. Conserva `/config`, `gopeed_storage` y la carpeta temporal al actualizar. Gopeed carece de puerto publicado y NestJS se autentica por token. Gopeed puede alcanzar los destinos permitidos por la conectividad saliente del host, incluidas las redirecciones y los trackers. En despliegues con restricciones de salida, aplica esas reglas también al contenedor.
 
 ## Despliegue en TrueNAS SCALE
 
-El archivo `truenas-compose.yml` está preparado para instalar una Custom App mediante YAML, en versiones de SCALE que usan Docker Compose. Monta los mismos dos datasets.
+El archivo `truenas-compose.yml` está preparado para instalar una Custom App mediante YAML, en versiones de SCALE que usan Docker Compose. Monta los mismos dos datasets y otro para los temporales de descarga, que comparten Muxplorer y Gopeed.
 
 ```yaml
 - /mnt/StevePool/Steve/Downloads:/data/downloads:rw
 - /mnt/PlexPool/PlexMedia:/data/plex:rw
+- /mnt/StevePool/muxplorer-staging:/download-staging:rw
+```
+
+Los temporales no van en un volumen Docker porque los volúmenes viven en AppsPool, el SSD de las bases de datos de todas las aplicaciones: una descarga rápida lo satura y las bloquea. Crea el dataset antes de instalar, con ACL POSIX y propietario 1000:1000:
+
+```sh
+midclt call pool.dataset.create '{"name":"StevePool/muxplorer-staging","type":"FILESYSTEM","share_type":"GENERIC","acltype":"POSIX","aclmode":"DISCARD","recordsize":"1M"}'
+chown 1000:1000 /mnt/StevePool/muxplorer-staging
+chmod 750 /mnt/StevePool/muxplorer-staging
 ```
 
 No se montan otras carpetas del host ni el socket Docker. `/config` utiliza un volumen independiente.
@@ -89,7 +98,7 @@ descarga la imagen antes de instalar (`docker pull`) y configura el cron
 Ve a **Apps → Discover Apps → Install via YAML**, pega `truenas-compose.yml`, revisa
 `user: "1000:1000"` y guarda. Abre `http://IP_DEL_NAS:8098` y crea el único administrador.
 
-Para activar Descargas en la Custom App, quita `profiles: [downloads]` del servicio `gopeed` y sustituye la referencia a `MUX_GOPEED_URL` por `http://gopeed:9999` y las tres referencias a `MUX_GOPEED_TOKEN` por el mismo secreto aleatorio. Guarda el YAML con acceso restringido y actualiza la aplicación conservando su nombre y sus volúmenes. Si gestionas la pila con Compose por consola, conserva el perfil y usa `.env` junto con `--profile downloads`. Gopeed prepara el propietario de sus dos volúmenes y el motor se ejecuta con UID/GID 1000:1000. Sus montajes de escritura se limitan a esos volúmenes y los temporales del contenedor.
+Para activar Descargas en la Custom App, quita `profiles: [downloads]` del servicio `gopeed` y sustituye la referencia a `MUX_GOPEED_URL` por `http://gopeed:9999` y las tres referencias a `MUX_GOPEED_TOKEN` por el mismo secreto aleatorio. Guarda el YAML con acceso restringido y actualiza la aplicación conservando su nombre y sus volúmenes. Si gestionas la pila con Compose por consola, conserva el perfil y usa `.env` junto con `--profile downloads`. Gopeed prepara el propietario de su volumen y de la carpeta temporal, y el motor se ejecuta con UID/GID 1000:1000. Sus montajes de escritura se limitan a esos dos y a los temporales del contenedor.
 
 Si aparece **Descargas desactivadas**, revisa `GOPEED_URL` en el YAML de la aplicación instalada. El actualizador cambia la imagen y conserva ese YAML, por lo que habilitar Gopeed requiere editar la configuración de la Custom App.
 

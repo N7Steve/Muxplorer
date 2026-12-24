@@ -15,7 +15,7 @@ services:
       - /mnt/StevePool/Steve/Downloads:/data/downloads:rw
       - /mnt/PlexPool/PlexMedia:/data/plex:rw
       - muxplorer_config:/config
-      - gopeed_staging:/download-staging
+      - /mnt/StevePool/muxplorer-staging:/download-staging:rw
     networks: [default, download-engine]
     restart: unless-stopped
     cap_drop: [ALL]
@@ -44,7 +44,7 @@ services:
       GOPEED_DOWNLOADCONFIG: '{"downloadDir":"/app/Downloads"}'
     volumes:
       - gopeed_storage:/app/storage
-      - gopeed_staging:/app/Downloads
+      - /mnt/StevePool/muxplorer-staging:/app/Downloads:rw
     tmpfs:
       - /tmp:mode=1777
       - /app/storage/logs:mode=0755
@@ -60,7 +60,6 @@ services:
 volumes:
   muxplorer_config:
   gopeed_storage:
-  gopeed_staging:
 networks:
   default:
   download-engine:
