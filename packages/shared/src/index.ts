@@ -39,26 +39,24 @@ export interface Download {
   multipart?: DownloadPart & { expected: number };
   /** Links added together (folder, batch) that the queue shows as one package. */
   package?: DownloadPackage;
-  /** Present while a free download runs on the host (JDownloader style). */
+  /** Present while the host makes the download wait or asks for a CAPTCHA. */
   manual?: DownloadManual;
 }
 /** A CAPTCHA that the server needs answered to continue a download, link check or login. */
 export interface DownloadCaptcha {
   id: string;
   /** Widgets must be solved on the host's own origin (browser extension); images/clicks anywhere. */
-  type: 'turnstile' | 'recaptcha' | 'hcaptcha' | 'cutcaptcha' | 'image' | 'click';
+  type: 'recaptcha' | 'hcaptcha' | 'image' | 'click';
   origin: string;
   /** Full page URL on the host domain so widgets see the exact expected path. */
   pageUrl?: string;
   host?: string;
   sitekey?: string;
-  apiKey?: string;
   enterprise?: boolean;
   invisible?: boolean;
   v3?: boolean;
   stoken?: string;
   action?: string;
-  cdata?: string;
   /** data: URI of an image or click CAPTCHA. */
   image?: string;
   explain?: string;
@@ -68,8 +66,8 @@ export interface DownloadCaptcha {
 export interface DownloadManual {
   url: string;
   host: string;
-  /** working: the server follows the host; captcha: needs an answer; browser: fallback. */
-  state: 'working' | 'captcha' | 'browser';
+  /** working: JDownloader waits for the host; captcha: needs an answer. */
+  state: 'working' | 'captcha';
   message?: string;
   until?: string;
   captcha?: DownloadCaptcha;
@@ -99,10 +97,11 @@ export interface DownloadAccount {
   label: string;
   email?: string;
   status?: DownloadAccountStatus;
+  /** What the host answered when the account was checked. */
+  message?: string;
   checkedAt?: string;
 }
-export type DownloadLinkStatus =
-  'online' | 'warning' | 'offline' | 'captcha' | 'account-required' | 'unknown';
+export type DownloadLinkStatus = 'online' | 'warning' | 'offline' | 'unknown';
 export interface DownloadLinkCheck {
   status: DownloadLinkStatus;
   name?: string;
@@ -112,6 +111,10 @@ export interface DownloadLinkCheck {
 }
 export interface DownloadCrawledItem {
   url: string;
+  /** Address that the user pasted (a folder or a shortener produces several links). */
+  source?: string;
+  /** Link inside JDownloader; adding it starts exactly what was captured. */
+  ref?: string;
   host: string;
   check: DownloadLinkCheck;
 }
@@ -143,8 +146,6 @@ export interface DownloadSettings {
   accounts: DownloadAccount[];
   /** All hoster and multihoster domains supported by the embedded JDownloader engine. */
   supportedHosts?: string[];
-  /** Revision of the embedded JDownloader engine when active. */
-  connectorVersion?: string;
 }
 export interface DownloadCounts {
   all: number;
@@ -175,10 +176,6 @@ export interface DownloadBulkResult {
   failed: number;
 }
 export type DownloadAction = 'pause' | 'resume' | 'cancel' | 'remove' | 'publish' | 'retry';
-export interface DownloadHandoffResult {
-  completed: number;
-  unmatched: number;
-}
 export interface Root {
   id: RootId;
   name: string;

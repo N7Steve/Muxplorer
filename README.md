@@ -1,6 +1,6 @@
 # Muxplorer
 
-Explorador web de doble panel para organizar y preparar multimedia en TrueNAS SCALE. Angular standalone y Signals, NestJS, SQLite, 7-Zip, MKVToolNix y MakeMKV en una imagen sin escritorio. Gopeed puede ejecutarse en un contenedor independiente para gestionar descargas desde Muxplorer. **El servidor procesa los datos y el navegador envía órdenes y recibe metadatos y progreso.**
+Explorador web de doble panel para organizar y preparar multimedia en TrueNAS SCALE. Angular standalone y Signals, NestJS, SQLite, 7-Zip, MKVToolNix y MakeMKV en una imagen sin escritorio. Las descargas usan el JDownloader oficial incluido en la imagen y Gopeed, en un contenedor independiente, para los torrents. **El servidor procesa los datos y el navegador envía órdenes y recibe metadatos y progreso.**
 
 ## Arranque rápido con Docker
 
@@ -33,7 +33,9 @@ docker compose down
 - MakeMKV analiza una ISO o `BDMV/index.bdmv`, muestra títulos, duración, capítulos, tamaño y streams disponibles. Selecciona uno o más títulos y escribe el nombre de salida y el título del MKV. Para `index.bdmv` se propone el nombre de la carpeta del disco. Ambos campos se conservan y se pueden editar en la revisión final. Tras extraerlos, el trabajo solicita **revisión de las pistas reales generadas**. Confirma la selección definitiva para ejecutar un remux adicional y publicar los resultados. No se emparejan IDs del disco y MKV por heurísticas.
 - Las eliminaciones empiezan sin esperar a la cola y respetan los bloqueos de archivos en uso. Las operaciones completadas se contraen automáticamente y se pueden expandir. El panel Operaciones muestra etapas, progreso disponible, mensajes, resultados y errores. **Empezar** permite iniciar una tarea en cola junto a las activas, sin límite de tareas simultáneas. Los análisis preparados ofrecen **Elegir títulos** y los MKV temporales **Revisar pistas**. El icono **Quitar de operaciones** retira una tarea completada, fallida o cancelada, limpia sus temporales y conserva sus resultados y registro en SQLite. Puedes navegar mientras trabaja, cancelar, revisar MakeMKV o abrir el destino. El historial visible muestra los últimos 500 trabajos; SQLite conserva los registros anteriores.
 
-## Descargas con Gopeed
+## Descargas con JDownloader y Gopeed
+
+JDownloader 2 detecta, comprueba y descarga todos los enlaces web dentro del contenedor de Muxplorer. Es la versión oficial sin modificar: vive en `/config/jd2`, actualiza sus conectores por su cuenta y solo se reinicia para actualizar el núcleo cuando no hay descargas activas. Gopeed descarga los enlaces magnet.
 
 En Docker local, configura `MUX_GOPEED_URL=http://gopeed:9999` y asigna a `MUX_GOPEED_TOKEN` un secreto aleatorio generado, por ejemplo, con `openssl rand -hex 32`. Guarda ambos valores en `.env` y activa el perfil de descargas.
 
@@ -43,24 +45,24 @@ docker compose --profile downloads up --build -d
 
 Para detener ambos servicios, usa `docker compose --profile downloads down`.
 
-Abre **Descargas**, pega los enlaces y pulsa **Comprobar enlaces**. El capturador distingue los enlaces en línea, los eliminados y los que requieren CAPTCHA, una cuenta o una nueva comprobación. Selecciona los enlaces en línea que quieras enviar a la cola. Los volúmenes numerados, como `.part01.rar` y `.7z.001`, se muestran en un paquete desplegable y el gestor avisa si faltan partes en la secuencia conocida. En **Ajustes** puedes guardar una carpeta predeterminada de Downloads o PlexMedia y puedes elegir otra para el lote. Usa **Abrir en el explorador** para seleccionar el resultado publicado.
+Abre **Descargas**, pega los enlaces y pulsa **Comprobar enlaces**. El resultado es el que da JDownloader: en línea, fuera de línea, dudoso (el alojamiento no confirma tamaño o disponibilidad) o no reconocido. Una carpeta o un acortador se sustituye por los archivos que contiene. Selecciona los enlaces que quieras enviar a la cola. Los volúmenes numerados, como `.part01.rar` y `.7z.001`, se muestran en un paquete desplegable y el gestor avisa si faltan partes en la secuencia conocida. En **Ajustes** puedes guardar una carpeta predeterminada de Downloads o PlexMedia y puedes elegir otra para el lote. Usa **Abrir en el explorador** para seleccionar el resultado publicado.
 
-En **Ajustes → Cuentas**, añade las cuentas de tus alojamientos. Muxplorer verifica las credenciales al guardar, muestra el resultado y la hora, y permite comprobarlas de nuevo. El gestor elige por enlace una cuenta del alojamiento, prueba Real-Debrid cuando el dominio es compatible y usa el acceso público cuando está disponible.
+En **Ajustes → Cuentas**, añade las cuentas de tus alojamientos o servicios Debrid (más de 700 sitios). JDownloader inicia sesión al guardar y Muxplorer muestra la respuesta del alojamiento. Después elige por sí mismo la cuenta adecuada para cada enlace.
 
-- **1fichier** admite **Clave API** e **Inicio de sesión web** con correo y contraseña. El modo web puede enviar a Gopeed los enlaces directos que devuelve 1fichier. Si el proveedor requiere verificación en dos pasos, el gestor muestra ese estado. El proveedor limita la comprobación de la clave API a una por minuto por IP y una cada cinco minutos por cuenta.
-- **MEGA** admite enlaces compartidos de archivos y carpetas con su clave de descifrado. Puedes descargar como invitado o usar una cuenta con correo y contraseña. El inicio de sesión con verificación en dos pasos queda fuera de esta versión. Al reanudar una transferencia de MEGA se vuelve a descargar desde el principio para verificar la integridad del contenido.
-- **Real-Debrid** usa un token API y genera un enlace directo de los alojamientos admitidos por tu cuenta.
-- **Rapidgator** usa correo y contraseña. **Nitroflare** usa correo y una clave prémium.
-- **KatFile** usa una clave API. Su API de enlaces directos admite los archivos propios de la cuenta.
-- **TeraBox** usa un token de acceso de Open Platform y admite enlaces públicos a archivos individuales.
+- **1fichier** admite **Clave API** e **Inicio de sesión web** con correo y contraseña.
+- **Real-Debrid**, **KatFile**, **MEGA**, **Rapidgator** y **Nitroflare** usan usuario o correo y contraseña.
+- **TeraBox** solo admite las cookies de una sesión iniciada, exportadas en formato JSON.
 
-Si caduca un enlace temporal, puedes volver a añadir el original para generar otro. Si aparece un CAPTCHA, abre el enlace en el proveedor para continuar allí.
+Límites que dependen del alojamiento y no de Muxplorer:
 
-Gopeed conserva las tareas HTTP y BitTorrent en `gopeed_storage`. Todas las transferencias se preparan en `gopeed_staging`. Muxplorer verifica el resultado y lo publica en la carpeta seleccionada mediante un renombrado atómico con sufijo si hay colisión. La operación necesita espacio para una copia en el destino. En BitTorrent, la publicación termina el seeding. **Eliminar** retira el registro y conserva el contenido publicado.
+- Sin cuenta se aplican sus esperas, límites y CAPTCHA. reCAPTCHA y hCaptcha se resuelven con la extensión del navegador (`apps/extension`); los de imagen, en la propia descarga. Cloudflare Turnstile y CutCaptcha no se pueden resolver a mano en JDownloader: esos sitios necesitan una cuenta prémium o Debrid.
+- Algunos, como 1fichier, rechazan las IP de VPN, proxy o centro de datos. Muxplorer muestra ese motivo; el servidor debe salir a Internet con una IP doméstica.
+
+Todas las transferencias se preparan en `gopeed_staging`. Muxplorer verifica el resultado y lo publica en la carpeta seleccionada mediante un renombrado atómico con sufijo si hay colisión. La operación necesita espacio para una copia en el destino. En BitTorrent, la publicación termina el seeding. **Eliminar** retira el registro y conserva el contenido publicado.
 
 El volumen `/config` contiene el historial, los ajustes, las credenciales cifradas y su clave local. Conserva el volumen completo para mantener el acceso a tus cuentas al actualizar. Introduce las credenciales desde una conexión HTTPS al servidor.
 
-Las descargas continúan con el navegador cerrado. Si se pierde la conexión con Gopeed, el explorador sigue disponible y la sección Descargas muestra el estado del motor. Conserva `/config`, `gopeed_storage` y `gopeed_staging` al actualizar. Gopeed carece de puerto publicado y NestJS se autentica por token. Gopeed puede alcanzar los destinos permitidos por la conectividad saliente del host, incluidas las redirecciones y los trackers. En despliegues con restricciones de salida, aplica esas reglas también al contenedor.
+Las descargas continúan con el navegador cerrado. Muxplorer vigila JDownloader y lo reinicia si falla; si Gopeed no responde, solo esperan los torrents. Mientras una descarga está viva, su enlace se guarda cifrado para poder recuperarla. JDownloader guarda sus propios registros en `/config/jd2/logs`. Conserva `/config`, `gopeed_storage` y `gopeed_staging` al actualizar. Gopeed carece de puerto publicado y NestJS se autentica por token. Gopeed puede alcanzar los destinos permitidos por la conectividad saliente del host, incluidas las redirecciones y los trackers. En despliegues con restricciones de salida, aplica esas reglas también al contenedor.
 
 ## Despliegue en TrueNAS SCALE
 
@@ -89,7 +91,7 @@ Ve a **Apps → Discover Apps → Install via YAML**, pega `truenas-compose.yml`
 
 Para activar Descargas en la Custom App, quita `profiles: [downloads]` del servicio `gopeed` y sustituye la referencia a `MUX_GOPEED_URL` por `http://gopeed:9999` y las tres referencias a `MUX_GOPEED_TOKEN` por el mismo secreto aleatorio. Guarda el YAML con acceso restringido y actualiza la aplicación conservando su nombre y sus volúmenes. Si gestionas la pila con Compose por consola, conserva el perfil y usa `.env` junto con `--profile downloads`. Gopeed prepara el propietario de sus dos volúmenes y el motor se ejecuta con UID/GID 1000:1000. Sus montajes de escritura se limitan a esos volúmenes y los temporales del contenedor.
 
-Si aparece **Gopeed desactivado**, revisa `GOPEED_URL` en el YAML de la aplicación instalada. El actualizador cambia la imagen y conserva ese YAML, por lo que habilitar Gopeed requiere editar la configuración de la Custom App.
+Si aparece **Descargas desactivadas**, revisa `GOPEED_URL` en el YAML de la aplicación instalada. El actualizador cambia la imagen y conserva ese YAML, por lo que habilitar Gopeed requiere editar la configuración de la Custom App.
 
 La compilación y publicación se realizan localmente desde el PC de desarrollo con
 `pnpm release:check`, `pnpm release:prepare` y `pnpm release:publish` (ver
@@ -97,7 +99,7 @@ La compilación y publicación se realizan localmente desde el PC de desarrollo 
 publica imágenes en GHCR. Para fijar una versión exacta o volver atrás, sustituye `latest`
 por una etiqueta `sha-...` o versión publicada. Conserva el volumen `/config`.
 
-La alternativa sin conexión sigue disponible: construye con `docker build -t muxplorer:0.8.0 .`, exporta con `docker save -o muxplorer-0.8.0.tar muxplorer:0.8.0`, transfiere el tar y cárgalo con `docker load -i ...`. Solo en ese caso cambia el YAML a `image: muxplorer:0.8.0` y `pull_policy: never`.
+La alternativa sin conexión sigue disponible: construye con `docker build -t muxplorer:0.9.0 .`, exporta con `docker save -o muxplorer-0.9.0.tar muxplorer:0.9.0`, transfiere el tar y cárgalo con `docker load -i ...`. Solo en ese caso cambia el YAML a `image: muxplorer:0.9.0` y `pull_policy: never`.
 
 Valida los archivos antes de instalar:
 
@@ -127,9 +129,9 @@ La imagen instala MKVToolNix 103.0 desde el paquete oficial verificado por SHA-2
 
 ## MakeMKV integrado
 
-MakeMKV 1.18.4 se instala automáticamente en la misma imagen, con sus bibliotecas y permisos de ejecución para el usuario del contenedor. Está habilitado desde el primer arranque: no hay que crear otra imagen, definir variables de aceptación ni confirmar una pantalla adicional. La construcción y las pruebas ejecutan el motor como usuario sin privilegios para detectar errores de instalación antes de publicar.
+MakeMKV 2.1.0 se instala automáticamente en la misma imagen, con sus bibliotecas y permisos de ejecución para el usuario del contenedor. Está habilitado desde el primer arranque: no hay que crear otra imagen, definir variables de aceptación ni confirmar una pantalla adicional. La construcción y las pruebas ejecutan el motor como usuario sin privilegios para detectar errores de instalación antes de publicar.
 
-Se fija 1.18.4 porque 2.0.0 presenta una regresión al abrir Blu-ray desde ISO/carpeta en Linux, reproducida con fixtures y [reportada en el foro oficial](https://forum.makemkv.com/forum/viewtopic.php?t=42565). Los paquetes binario y OSS corresponden a la misma versión y se verifican por SHA-256.
+La versión 2.0.0 fallaba al abrir Blu-ray desde ISO/carpeta en Linux ([foro oficial](https://forum.makemkv.com/forum/viewtopic.php?t=42565)); 2.1.0 lo corrige y se comprueba con los mismos fixtures. Los paquetes binario y OSS corresponden a la misma versión y se verifican por SHA-256.
 
 La configuración se crea automáticamente en `/config/makemkv/.MakeMKV/settings.conf`, conservando los ajustes existentes. El valor `app_DefaultSelectionString = "+sel:all"` permite conservar las pistas durante la extracción y revisarlas después. Si el motor solicita iniciar la evaluación, indica que ha caducado o exige registrar una versión antigua, se obtiene la clave beta vigente del anuncio oficial de MakeMKV y se repite el análisis una sola vez. Requiere conexión HTTPS a `forum.makemkv.com`; no incorpora una clave fija ni modifica licencias personales. Si no se puede activar, muestra una explicación para configurar `app_Key` en ese mismo archivo. El análisis del origen muestra los mensajes del motor cuando una operación no puede completarse.
 
@@ -209,16 +211,17 @@ pnpm lint
 pnpm typecheck
 pnpm format:check
 pnpm build
-docker build -t muxplorer:0.8.0 .
+docker build -t muxplorer:0.9.0 .
 pnpm test:docker
 pnpm test:downloads
+pnpm test:extension
 pnpm exec playwright install chromium
 pnpm test:acceptance
 ```
 
 `test:docker` crea un contenedor desechable con **dos tmpfs aislados** para fixtures. Verifica autenticación, CSRF, traversal/symlinks, operaciones de archivos, conflictos, extracción real ZIP/RAR/7z protegido/7z multipartes/tar.gz, remux con varias fuentes, nombres Unicode, selección de pistas y flags, SSE, historial después de reiniciar, UID sin root y healthcheck. Genera archivos pequeños y un RAR sin compresión válido; además se ha comprobado localmente la extracción de un RAR multivolumen de 256 MiB repartido en 17 partes; no accede al NAS. El contenedor se elimina al terminar. `MUXPLORER_KEEP_TEST_CONTAINER=true` permite retenerlo para depuración, con credenciales de prueba mostradas en la salida; no lo uses con datos reales.
 
-`test:downloads` levanta Muxplorer y Gopeed en una pila desechable, con un origen local de fixtures y volúmenes Docker de prueba. `test:acceptance` ejecuta también ese flujo con Playwright y comprueba el progreso y la selección del resultado desde móvil.
+`test:downloads` levanta Muxplorer, con el JDownloader real, y Gopeed en una pila desechable con un origen local de fixtures y volúmenes Docker de prueba. Repite capturas, mata JDownloader durante una descarga y reinicia ambos motores. `test:extension` carga la extensión en Chromium y usa las claves públicas de prueba de reCAPTCHA y hCaptcha. `test:acceptance` ejecuta también ese flujo con Playwright y comprueba el progreso y la selección del resultado desde móvil.
 
 `test:acceptance` añade once pruebas Playwright sobre ese mismo contenedor aislado: creación inicial del administrador sin token e inicio de sesión, operaciones básicas, remux desde el diálogo con subtítulos externos, extracción con selector y multiselección/arrastre/vista móvil y disponibilidad automática de los tres motores. Guarda capturas de verificación en `test-results/visual/`. Las pruebas multimedia de navegador solo aceptan nombres de contenedor `muxplorer-smoke-*`, para impedir que su siembra de fixtures se dirija accidentalmente al despliegue de producción. `test:e2e` permite repetir las pruebas básicas contra un servidor de test configurado con `MUXPLORER_URL`, `MUXPLORER_TEST_USERNAME` y `MUXPLORER_TEST_PASSWORD`; nunca lo apuntes a producción.
 

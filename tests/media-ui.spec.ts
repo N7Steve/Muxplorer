@@ -79,12 +79,12 @@ test('all media engines are available automatically without an extra MakeMKV set
 }) => {
   await page.getByRole('button', { name: 'Configuración y herramientas' }).click();
   const modal = page.getByRole('dialog');
-  await expect(modal.getByText('Muxplorer 0.8.0', { exact: false })).toBeVisible();
+  await expect(modal.getByText('Muxplorer 0.9.0', { exact: false })).toBeVisible();
   await expect(modal.locator('.tool-item').filter({ hasText: 'MakeMKV' })).toContainText(
     'Disponible',
   );
   await expect(modal.locator('.tool-item').filter({ hasText: 'MakeMKV' })).toContainText(
-    'MakeMKV v1.18.4',
+    'MakeMKV v2.1.0',
   );
   await expect(modal.getByRole('button', { name: 'Habilitar MakeMKV' })).toHaveCount(0);
   await expect(modal.getByText('MakeMKV requiere instalación', { exact: false })).toHaveCount(0);

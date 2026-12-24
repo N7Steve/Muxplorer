@@ -24,7 +24,6 @@ import type {
   DownloadCaptcha,
   DownloadCrawlResult,
   DownloadGroup,
-  DownloadHandoffResult,
   DownloadLinkCheck,
   DownloadLinkStatus,
   DownloadMove,
@@ -42,17 +41,19 @@ interface Submission {
   links: {
     id: string;
     url: string;
+    ref?: string;
     name?: string;
     expectedParts?: number;
     package?: { id: string; name: string };
   }[];
   destination?: Location;
-  accountId?: string;
 }
 
 interface CapturedLink {
   id: string;
   url: string;
+  /** Exact link inside JDownloader: adding it downloads what the capture shows. */
+  ref?: string;
   host: string;
   check?: DownloadLinkCheck;
   selected: boolean;
@@ -88,63 +89,69 @@ interface ConfirmState {
 
 const PROVIDER_META: Record<
   BuiltinDownloadAccountProvider,
-  { name: string; short: string; usesEmail: boolean; secretLabel: string; hint: string }
+  {
+    name: string;
+    short: string;
+    /** Label of the login field, when the host needs one. */
+    login?: string;
+    secretLabel: string;
+    hint: string;
+  }
 > = {
   '1fichier': {
     name: '1fichier · Clave API',
     short: '1F',
-    usesEmail: false,
     secretLabel: 'Clave API',
     hint: 'Recomendado para cuentas prémium de 1fichier. Genera la clave API en tu panel de 1fichier; puedes usar el correo como nombre para identificarla.',
   },
   '1fichier-web': {
     name: '1fichier · Inicio de sesión web',
     short: '1F',
-    usesEmail: true,
+    login: 'Correo de 1fichier',
     secretLabel: 'Contraseña',
     hint: 'Inicia sesión mediante la web de 1fichier usando correo y contraseña. Útil si tu cuenta no tiene acceso a la clave API (no compatible con 2FA).',
   },
   mega: {
     name: 'MEGA',
     short: 'MG',
-    usesEmail: true,
+    login: 'Correo de MEGA',
     secretLabel: 'Contraseña',
     hint: 'Cuenta de MEGA para mejorar cuota y estabilidad al descargar enlaces públicos con clave de descifrado.',
   },
   'real-debrid': {
     name: 'Real-Debrid',
     short: 'RD',
-    usesEmail: false,
-    secretLabel: 'Clave API',
-    hint: 'Desbloquea automáticamente enlaces de decenas de alojamientos compatibles usando tu token privado de Real-Debrid.',
+    login: 'Usuario o correo de Real-Debrid',
+    secretLabel: 'Contraseña',
+    hint: 'JDownloader inicia sesión con tu usuario y contraseña; el token privado de la API no sirve. Desbloquea los enlaces de los alojamientos compatibles con Real-Debrid.',
   },
   terabox: {
     name: 'TeraBox',
     short: 'TB',
-    usesEmail: false,
-    secretLabel: 'Token de acceso de Open Platform',
-    hint: 'Introduce el token de acceso de TeraBox Open Platform para resolver enlaces compartidos de archivo único.',
+    login: 'Correo de TeraBox',
+    secretLabel: 'Cookies de la sesión (JSON)',
+    hint: 'TeraBox solo admite cookies: inicia sesión en terabox.com, exporta las cookies en formato JSON con una extensión como «Cookie-Editor» y pégalas aquí.',
   },
   nitroflare: {
     name: 'Nitroflare',
     short: 'NF',
-    usesEmail: true,
+    login: 'Correo de Nitroflare',
     secretLabel: 'Clave prémium',
     hint: 'Usa el correo de tu cuenta de Nitroflare junto con tu clave prémium.',
   },
   rapidgator: {
     name: 'Rapidgator',
     short: 'RG',
-    usesEmail: true,
+    login: 'Correo de Rapidgator',
     secretLabel: 'Contraseña',
     hint: 'Usa el correo y la contraseña de tu cuenta prémium de Rapidgator.',
   },
   katfile: {
     name: 'KatFile',
     short: 'KF',
-    usesEmail: false,
-    secretLabel: 'Clave API',
-    hint: 'Introduce tu clave API de KatFile para generar enlaces directos.',
+    login: 'Usuario o correo de KatFile',
+    secretLabel: 'Contraseña',
+    hint: 'Usa el usuario y la contraseña de tu cuenta prémium de KatFile.',
   },
 };
 
@@ -152,7 +159,7 @@ const QUEUE_FILTERS: { id: QueueFilter; label: string }[] = [
   { id: 'all', label: 'Todas' },
   { id: 'active', label: 'En curso' },
   { id: 'paused', label: 'En pausa' },
-  { id: 'manual', label: 'Gratuitas' },
+  { id: 'manual', label: 'En espera' },
   { id: 'issues', label: 'Con errores' },
   { id: 'completed', label: 'Completadas' },
   { id: 'cancelled', label: 'Canceladas' },
@@ -160,7 +167,7 @@ const QUEUE_FILTERS: { id: QueueFilter; label: string }[] = [
 
 type ExtensionState = 'missing' | 'unauthorized' | 'ready';
 const APP_SOURCE = 'muxplorer-app';
-const EXTENSION_SOURCE = 'muxplorer-extension';
+export const EXTENSION_SOURCE = 'muxplorer-extension';
 const CUSTOM_PROVIDER_VALUE = '__custom__';
 
 export interface ClickPoint {
@@ -175,13 +182,13 @@ export interface CaptchaTarget {
   isGlobal: boolean;
   title: string;
   host: string;
-  fallbackUrl?: string;
   captcha: DownloadCaptcha;
 }
 
 interface CaptchaModal {
   target: CaptchaTarget;
-  src: SafeResourceUrl;
+  /** Set when the extension is ready for the frame. */
+  src?: SafeResourceUrl;
   url: string;
 }
 
@@ -189,33 +196,6 @@ function isBuiltinProvider(
   provider: DownloadAccountProvider,
 ): provider is BuiltinDownloadAccountProvider {
   return Object.prototype.hasOwnProperty.call(PROVIDER_META, provider);
-}
-
-/** Query parameter that the bookmarklet uses to hand final links over to Muxplorer. */
-export const HANDOFF_PARAM = 'mx-handoff';
-
-export function takeHandoff(): { page?: string; links: string[] } | null {
-  const url = new URL(location.href);
-  const raw = url.searchParams.get(HANDOFF_PARAM);
-  if (raw === null) return null;
-  url.searchParams.delete(HANDOFF_PARAM);
-  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
-  try {
-    const value = JSON.parse(raw) as { page?: unknown; links?: unknown };
-    const web = (item: unknown): item is string =>
-      typeof item === 'string' && /^https?:\/\//i.test(item) && item.length <= 4096;
-    const links = Array.isArray(value.links) ? [...new Set(value.links.filter(web))] : [];
-    return { page: web(value.page) ? value.page : undefined, links: links.slice(0, 50) };
-  } catch {
-    return { links: [] };
-  }
-}
-
-// Runs on the host page: collects candidate final links (files, or host download
-// subdomains such as s12.katfile.com) and opens Muxplorer with them.
-function bookmarklet(origin: string) {
-  const script = `(()=>{const t=${JSON.stringify(origin)},e=/\\.(?:rar|zip|7z|r\\d\\d|\\d{3}|mkv|mp4|m4v|avi|mov|webm|m2ts|ts|iso|img|bin|tar|gz|xz|exe|pdf|epub|flac|mp3|srt)$/i,h=location.hostname.replace(/^www\\./,""),s=new Set;for(const a of document.querySelectorAll("a[href]"))try{const u=new URL(a.href,location.href);if(!/^https?:$/.test(u.protocol))continue;const n=decodeURIComponent(u.pathname.split("/").pop()||"");(e.test(n)&&!/\\.html?$/i.test(n)||u.hostname!==location.hostname&&u.hostname.endsWith("."+h)&&u.pathname.length>8)&&s.add(u.href)}catch(_){}if(!s.size){alert("Muxplorer: todavía no hay un enlace final en esta página. Resuelve el CAPTCHA, espera la cuenta atrás y vuelve a pulsar el marcador.");return}window.open(t+"?${HANDOFF_PARAM}="+encodeURIComponent(JSON.stringify({page:location.href,links:[...s].slice(0,50)})),"muxplorer")})()`;
-  return 'javascript:' + encodeURIComponent(script);
 }
 
 function requestId() {
@@ -341,7 +321,6 @@ export class DownloadsView implements OnInit, OnDestroy {
   readonly checkingAccounts = signal<ReadonlySet<string>>(new Set());
   readonly picker = signal<'default' | 'batch' | null>(null);
   readonly override = signal<Location | undefined>(undefined);
-  readonly batchAccountId = signal<string>('');
   readonly accountDraft = signal<DownloadAccount | null>(null);
   readonly accountSelectValue = signal<string>('1fichier');
   readonly customProviderDomain = signal<string>('');
@@ -362,19 +341,16 @@ export class DownloadsView implements OnInit, OnDestroy {
 
   // Busy Flags
   readonly busy = signal<ReadonlySet<string>>(new Set());
-  readonly finalLinks = signal<Readonly<Partial<Record<string, string>>>>({});
   readonly captchaAnswers = signal<Readonly<Partial<Record<string, string>>>>({});
   readonly clickPoints = signal<Readonly<Partial<Record<string, ClickPoint[]>>>>({});
   private readonly sanitizer = inject(DomSanitizer);
-  readonly bookmarklet = this.sanitizer.bypassSecurityTrustUrl(
-    bookmarklet(new URL(document.baseURI).href),
-  );
   readonly extension = signal<ExtensionState>(
     (document.documentElement.dataset['muxplorerExtension'] as ExtensionState) || 'missing',
   );
   readonly captchaModal = signal<CaptchaModal | null>(null);
   readonly captchaMounted = signal(false);
   private captchaFallbackTimer?: ReturnType<typeof setTimeout>;
+  private readonly deliveries = new Set<string>();
   readonly now = signal(Date.now());
   private clock?: ReturnType<typeof setInterval>;
   private readonly onExtensionMessage = (event: MessageEvent) => this.extensionMessage(event);
@@ -402,9 +378,7 @@ export class DownloadsView implements OnInit, OnDestroy {
     online: 'En línea',
     warning: 'Dudoso',
     offline: 'Fuera de línea',
-    captcha: 'CAPTCHA requerido',
-    'account-required': 'Requiere cuenta',
-    unknown: 'Sin confirmar',
+    unknown: 'No reconocido',
   };
 
   readonly states: Record<DownloadStatus, string> = {
@@ -416,8 +390,8 @@ export class DownloadsView implements OnInit, OnDestroy {
     'publication-failed': 'Publicación bloqueada',
     completed: 'Completada',
     cancelled: 'Cancelada',
-    missing: 'Retirada de Gopeed',
-    manual: 'Descarga gratuita',
+    missing: 'Retirada del motor',
+    manual: 'En espera',
   };
 
   readonly labels: Record<DownloadAction, string> = {
@@ -634,10 +608,8 @@ export class DownloadsView implements OnInit, OnDestroy {
   ngOnInit() {
     void this.refresh();
     void this.loadSettings();
-    const handoff = takeHandoff();
-    if (handoff) this.receiveHandoff(handoff);
     window.addEventListener('message', this.onExtensionMessage);
-    this.postToExtension({ type: 'hello' });
+    this.greetExtension();
     this.clock = setInterval(() => this.now.set(Date.now()), 1000);
   }
 
@@ -725,14 +697,25 @@ export class DownloadsView implements OnInit, OnDestroy {
         clearTimeout(this.captchaFallbackTimer);
       }
     }
-    if (data['type'] === 'captcha-error' && typeof data['captchaId'] === 'string') {
+    // The extension relaxed the host's framing rules: only now may the frame load.
+    if (data['type'] === 'captcha-ready') {
+      const current = this.captchaModal();
+      if (current && current.target.captcha.id === data['captchaId'])
+        this.captchaModal.set({
+          ...current,
+          src: this.sanitizer.bypassSecurityTrustResourceUrl(current.url),
+        });
+    }
+    if (data['type'] === 'captcha-error') {
       const current = this.captchaModal();
       if (current && current.target.captcha.id === data['captchaId']) {
-        clearTimeout(this.captchaFallbackTimer);
-        this.api.toast(
-          'El proveedor impide incrustar el CAPTCHA; abriéndolo automáticamente en una pestaña…',
-        );
-        this.openCaptchaTargetInTab(current.target);
+        if (data['reason'] === 'unsupported') {
+          this.closeCaptchaModal();
+          this.api.toast('La extensión no admite este tipo de CAPTCHA.');
+        } else {
+          this.api.toast('El CAPTCHA no se pudo cargar aquí; se abre en una pestaña.');
+          this.openCaptchaTargetInTab(current.target);
+        }
       }
     }
     if (
@@ -742,15 +725,15 @@ export class DownloadsView implements OnInit, OnDestroy {
       typeof data['token'] === 'string'
     )
       void this.sendCaptcha(data['id'], data['captchaId'], data['token']);
-    if (data['type'] === 'final-links' && typeof data['id'] === 'string')
-      void this.browserLinks(
-        data['id'],
-        typeof data['page'] === 'string' ? data['page'] : undefined,
-        Array.isArray(data['links'])
-          ? data['links'].filter((link): link is string => typeof link === 'string')
-          : [],
-        data['clicked'] === true,
-      );
+    if (data['type'] === 'pending') this.greetExtension();
+
+    // Links are kept by the extension until they are confirmed, so they may arrive twice.
+    const deliveryId = data['deliveryId'];
+    if (typeof deliveryId === 'string') {
+      this.postToExtension({ type: 'received', deliveryId });
+      if (this.deliveries.has(deliveryId)) return;
+      this.deliveries.add(deliveryId);
+    }
     if (data['type'] === 'cnl' && data['payload'] && typeof data['payload'] === 'object') {
       void this.importCnl(data['payload'] as Record<string, unknown>);
     }
@@ -765,6 +748,11 @@ export class DownloadsView implements OnInit, OnDestroy {
     }
   }
 
+  /** Tells the extension that this view is open and confirms what it receives. */
+  private greetExtension() {
+    this.postToExtension({ type: 'hello', acks: true });
+  }
+
   authorizeExtension() {
     this.postToExtension({ type: 'authorize' });
   }
@@ -777,7 +765,6 @@ export class DownloadsView implements OnInit, OnDestroy {
       isGlobal: false,
       title: task.name,
       host: task.manual?.host || captcha.host || 'proveedor',
-      fallbackUrl: task.manual?.url,
       captcha,
     };
   }
@@ -796,7 +783,6 @@ export class DownloadsView implements OnInit, OnDestroy {
       isGlobal: true,
       title: captcha.explain || `Verificación en ${host}`,
       host,
-      fallbackUrl: captcha.pageUrl || captcha.origin,
       captcha,
     };
   }
@@ -818,13 +804,11 @@ export class DownloadsView implements OnInit, OnDestroy {
       captchaId: captcha.id,
       type: captcha.type,
       sitekey: captcha.sitekey,
-      apiKey: captcha.apiKey,
       enterprise: captcha.enterprise,
       invisible: captcha.invisible,
       v3: captcha.v3,
       stoken: captcha.stoken,
       action: captcha.action,
-      cdata: captcha.cdata,
       explain: captcha.explain,
       pagePath,
     };
@@ -833,6 +817,8 @@ export class DownloadsView implements OnInit, OnDestroy {
 
   closeCaptchaModal() {
     clearTimeout(this.captchaFallbackTimer);
+    const captchaId = this.captchaModal()?.target.captcha.id;
+    if (captchaId) this.postToExtension({ type: 'close-captcha', captchaId });
     this.captchaModal.set(null);
     this.captchaMounted.set(false);
   }
@@ -866,12 +852,9 @@ export class DownloadsView implements OnInit, OnDestroy {
     if (!/^https?:\/\//i.test(url)) return;
     clearTimeout(this.captchaFallbackTimer);
     this.captchaMounted.set(false);
-    this.captchaModal.set({
-      target,
-      url,
-      src: this.sanitizer.bypassSecurityTrustResourceUrl(url),
-    });
-    // Automatic fallback: if the browser or provider blocks framing, open in a clean tab.
+    this.captchaModal.set({ target, url });
+    this.postToExtension({ type: 'open-captcha', mode: 'frame', id: target.ownerId, url });
+    // The extension reports its own failures; this covers a frame that never loads at all.
     this.captchaFallbackTimer = setTimeout(() => {
       const active = this.captchaModal();
       if (active && active.target.captcha.id === captcha.id && !this.captchaMounted()) {
@@ -880,7 +863,7 @@ export class DownloadsView implements OnInit, OnDestroy {
         );
         this.openCaptchaTargetInTab(target);
       }
-    }, 5500);
+    }, 25_000);
   }
 
   captchaInTab(task: Download) {
@@ -889,27 +872,37 @@ export class DownloadsView implements OnInit, OnDestroy {
   }
 
   openCaptchaTargetInTab(target: CaptchaTarget) {
-    if (this.extension() !== 'ready') {
-      if (target.fallbackUrl) window.open(target.fallbackUrl, '_blank', 'noopener');
-      return;
-    }
+    if (this.extension() !== 'ready') return this.openCaptchaTarget(target);
     this.closeCaptchaModal();
     this.postToExtension({
       type: 'open-captcha',
+      mode: 'tab',
       id: target.ownerId,
       url: this.captchaUrl(target.ownerId, target.captcha),
     });
   }
 
   private async sendCaptcha(ownerId: string, captchaId: string, answer: string) {
+    // Without an answer the extension would wait: let the person try again there.
+    const reject = (message: string) =>
+      this.postToExtension({ type: 'captcha-rejected', captchaId, message });
+    if (this.busy().has(ownerId)) {
+      reject('Muxplorer está ocupado con esa descarga. Vuelve a intentarlo.');
+      return;
+    }
     await this.run(ownerId, async () => {
-      if (ownerId.startsWith('global:')) {
-        await this.api.request('downloads/captchas/' + encodeURIComponent(captchaId), { answer });
-      } else {
-        await this.api.request('downloads/' + ownerId + '/captcha', { captchaId, answer });
+      try {
+        if (ownerId.startsWith('global:')) {
+          await this.api.request('downloads/captchas/' + encodeURIComponent(captchaId), { answer });
+        } else {
+          await this.api.request('downloads/' + ownerId + '/captcha', { captchaId, answer });
+        }
+      } catch (error) {
+        reject(error instanceof Error ? error.message : 'Muxplorer no aceptó la respuesta.');
+        throw error;
       }
       if (this.captchaModal()?.target.ownerId === ownerId) this.closeCaptchaModal();
-      this.postToExtension({ type: 'solved', id: ownerId });
+      this.postToExtension({ type: 'solved', id: ownerId, captchaId });
       this.api.toast('CAPTCHA resuelto. El servidor continúa automáticamente.');
       await this.refresh();
     });
@@ -996,114 +989,6 @@ export class DownloadsView implements OnInit, OnDestroy {
     if (!until) return '';
     const seconds = Math.max(0, Math.ceil((Date.parse(until) - this.now()) / 1000));
     return seconds ? this.formatDuration(seconds) : '';
-  }
-
-  private async browserLinks(
-    id: string,
-    page: string | undefined,
-    links: string[],
-    clicked: boolean,
-  ) {
-    if (!links.length) return;
-    if (clicked) {
-      await this.run(id, async () => {
-        await this.api.request('downloads/' + id + '/complete', { url: links[0] });
-        this.postToExtension({ type: 'solved', id });
-        this.api.toast('Enlace final recibido. La descarga continúa en Gopeed.');
-        await this.refresh();
-      });
-      return;
-    }
-    const result = await this.api
-      .request<DownloadHandoffResult>('downloads/handoff', { page, links })
-      .catch(() => null);
-    if (result?.completed) {
-      this.postToExtension({ type: 'solved', id });
-      this.api.toast('Enlace final recibido. La descarga continúa en Gopeed.');
-      await this.refresh();
-    }
-  }
-
-  // --- Manual CAPTCHA resolution ---
-
-  /** Fallback: completes the download in the browser and hands the final link back. */
-  solve(task: Download) {
-    if (!task.manual) return;
-    if (this.extension() === 'ready')
-      this.postToExtension({ type: 'open-browser', id: task.id, url: task.manual.url });
-    else window.open(task.manual.url, '_blank', 'noopener');
-  }
-
-  setFinalLink(id: string, value: string) {
-    this.finalLinks.update((links) => ({ ...links, [id]: value }));
-  }
-
-  async pasteFinalLink(task: Download) {
-    try {
-      const text = (await navigator.clipboard.readText()).trim();
-      if (text) this.setFinalLink(task.id, text);
-    } catch {
-      this.api.toast('El navegador no permite leer el portapapeles. Pega el enlace a mano.');
-    }
-  }
-
-  completeManual(task: Download) {
-    const url = (this.finalLinks()[task.id] ?? '').trim();
-    if (!url) return;
-    return this.run(task.id, async () => {
-      await this.api.request('downloads/' + task.id + '/complete', { url });
-      this.finalLinks.update((links) => {
-        const next = { ...links };
-        delete next[task.id];
-        return next;
-      });
-      this.api.toast('Enlace final recibido. La descarga continúa en Gopeed.');
-      await this.refresh();
-    });
-  }
-
-  private receiveHandoff(handoff: { page?: string; links: string[] }) {
-    this.tab.set('queue');
-    if (!handoff.links.length) {
-      this.error.set('El marcador no envió ningún enlace final válido.');
-      return;
-    }
-    let host = '';
-    try {
-      host = new URL(handoff.page ?? handoff.links[0]).hostname;
-    } catch {
-      // The detail line is optional.
-    }
-    this.confirmDialog.set({
-      eyebrow: 'ENLACES DESDE EL NAVEGADOR',
-      title: '¿Continuar las descargas pendientes?',
-      message:
-        handoff.links.length === 1
-          ? 'Muxplorer recibió un enlace final. Se asignará a la descarga que espera el CAPTCHA de esa página.'
-          : `Muxplorer recibió ${handoff.links.length} enlaces. Se asignarán por nombre de archivo a las descargas que esperan un CAPTCHA.`,
-      detail: host,
-      confirmLabel: 'Continuar descargas',
-      danger: false,
-      onConfirm: async () => {
-        const result = await this.api
-          .request<DownloadHandoffResult>('downloads/handoff', handoff)
-          .catch((error: unknown) => {
-            this.error.set(
-              error instanceof Error ? error.message : 'No se pudieron enviar los enlaces.',
-            );
-            return null;
-          });
-        if (!result) return;
-        this.api.toast(
-          result.completed
-            ? result.completed === 1
-              ? 'Una descarga continúa con el enlace recibido.'
-              : `${result.completed} descargas continúan con los enlaces recibidos.`
-            : 'Ninguna descarga pendiente coincide con esos enlaces. Pégalo a mano en la descarga.',
-        );
-        await this.refresh();
-      },
-    });
   }
 
   ngOnDestroy() {
@@ -1290,7 +1175,6 @@ export class DownloadsView implements OnInit, OnDestroy {
     try {
       const result = await this.api.request<DownloadCrawlResult>('downloads/crawl', {
         container: { name: file.name, dataBase64 },
-        accountId: this.batchAccountId() || undefined,
       });
       this.mergeCrawledItems(result.items, `Contenedor «${file.name}» descifrado`);
     } catch (error) {
@@ -1307,16 +1191,23 @@ export class DownloadsView implements OnInit, OnDestroy {
     this.checking.set(true);
     this.error.set('');
     try {
-      const result = await this.api.request<DownloadCrawlResult>('downloads/crawl', {
-        cnl: {
-          crypted: typeof payload['crypted'] === 'string' ? payload['crypted'] : undefined,
-          jk: typeof payload['jk'] === 'string' ? payload['jk'] : undefined,
-          k: typeof payload['k'] === 'string' ? payload['k'] : undefined,
-          urls: typeof payload['urls'] === 'string' ? payload['urls'] : undefined,
-          source: typeof payload['source'] === 'string' ? payload['source'] : undefined,
-        },
-        accountId: this.batchAccountId() || undefined,
-      });
+      // Click'n'Load v1 sends a DLC container instead of an encrypted list.
+      const dlc = typeof payload['dlc'] === 'string' ? payload['dlc'] : '';
+      const result = await this.api.request<DownloadCrawlResult>(
+        'downloads/crawl',
+        dlc
+          ? { container: { name: 'clicknload.dlc', dataBase64: btoa(dlc) } }
+          : {
+              cnl: {
+                crypted: typeof payload['crypted'] === 'string' ? payload['crypted'] : undefined,
+                jk: typeof payload['jk'] === 'string' ? payload['jk'] : undefined,
+                k: typeof payload['k'] === 'string' ? payload['k'] : undefined,
+                urls: typeof payload['urls'] === 'string' ? payload['urls'] : undefined,
+                source: typeof payload['source'] === 'string' ? payload['source'] : undefined,
+                passwords: Array.isArray(payload['passwords']) ? payload['passwords'] : undefined,
+              },
+            },
+      );
       this.mergeCrawledItems(result.items, 'Click’n’Load recibido desde el navegador');
       this.api.toast(`Click’n’Load: ${result.items.length} enlaces recibidos.`);
     } catch (error) {
@@ -1341,6 +1232,7 @@ export class DownloadsView implements OnInit, OnDestroy {
       added.push({
         id: requestId(),
         url: item.url,
+        ref: item.ref,
         host: item.host || detectHost(item.url),
         check: item.check,
         selected: item.check.status === 'online',
@@ -1392,7 +1284,12 @@ export class DownloadsView implements OnInit, OnDestroy {
   }
 
   recheck() {
-    return this.checkLinks(this.captured().filter((item) => item.check?.status !== 'online'));
+    // Protected containers hide the address: those links can only be read from the container.
+    return this.checkLinks(
+      this.captured().filter(
+        (item) => item.check?.status !== 'online' && !item.url.endsWith('#' + item.ref),
+      ),
+    );
   }
 
   private async checkLinks(items: CapturedLink[]) {
@@ -1401,129 +1298,72 @@ export class DownloadsView implements OnInit, OnDestroy {
     this.captureRequest = request;
     this.checking.set(true);
     this.error.set('');
-    const accountId = this.batchAccountId() || undefined;
     const password = this.capturePassword().trim() || undefined;
     try {
-      for (let offset = 0; offset < items.length && !request.signal.aborted; offset += 6) {
-        const slice = items.slice(offset, offset + 6);
-        const crawled = await this.api
-          .request<DownloadCrawlResult>(
-            'downloads/crawl',
-            {
-              urls: slice.map((item) => item.url),
-              ...(password ? { password } : {}),
-              ...(accountId ? { accountId } : {}),
-            },
-            request.signal,
-          )
-          .catch(() => null);
-
-        if (request.signal.aborted) break;
-
-        if (crawled) {
-          const byUrl = new Map<string, DownloadCrawlResult['items'][number]>();
-          const extraItems: DownloadCrawlResult['items'] = [];
-          const sliceUrls = new Set(slice.map((s) => s.url));
-          for (const entry of crawled.items) {
-            if (sliceUrls.has(entry.url) && !byUrl.has(entry.url)) byUrl.set(entry.url, entry);
-            else extraItems.push(entry);
-          }
-          this.captured.update((current) => {
-            const existingUrls = new Set(current.map((c) => c.url));
-            const next: CapturedLink[] = [];
-            for (const item of current) {
-              if (!slice.some((s) => s.id === item.id)) {
-                next.push(item);
-                continue;
-              }
-              const direct = byUrl.get(item.url);
-              if (direct) {
-                const check = direct.check;
-                const selected = item.check
-                  ? item.selected && this.canSelectLink(check.status)
-                  : check.status === 'online';
-                next.push({
-                  ...item,
-                  host: item.host || direct.host,
-                  check,
-                  selected,
-                });
-              } else if (extraItems.length) {
-                while (extraItems.length) {
-                  const child = extraItems.shift()!;
-                  if (existingUrls.has(child.url)) continue;
-                  existingUrls.add(child.url);
-                  next.push({
-                    id: requestId(),
-                    url: child.url,
-                    host: detectHost(child.url),
-                    check: child.check,
-                    selected: child.check.status === 'online',
-                  });
-                }
-              } else {
-                next.push({
-                  ...item,
-                  check: { status: 'unknown', message: 'No se pudo comprobar el enlace.' },
-                  selected: false,
-                });
-              }
-            }
-            for (const child of extraItems) {
-              if (existingUrls.has(child.url)) continue;
-              existingUrls.add(child.url);
-              next.push({
-                id: requestId(),
-                url: child.url,
-                host: detectHost(child.url),
-                check: child.check,
-                selected: child.check.status === 'online',
-              });
-            }
-            return next;
-          });
-          continue;
-        }
-
-        // Fallback to per-URL check if batch crawl failed (e.g. malformed single URL in batch).
-        const results = new Map(
-          await Promise.all(
-            slice.map(async (item) => {
-              const check = await this.api
-                .request<DownloadLinkCheck>(
-                  'downloads/check',
-                  accountId ? { url: item.url, accountId } : { url: item.url },
-                  request.signal,
-                )
-                .catch((error: unknown): DownloadLinkCheck => ({
-                  status: 'unknown',
-                  message:
-                    error instanceof Error ? error.message : 'No se pudo comprobar el enlace.',
-                }));
-              const selected = item.check
-                ? item.selected && this.canSelectLink(check.status)
-                : check.status === 'online';
-              return [item.id, { ...item, check, selected }] as const;
-            }),
-          ),
+      for (let offset = 0; offset < items.length && !request.signal.aborted; offset += 20) {
+        const slice = items.slice(offset, offset + 20);
+        const { items: found } = await this.api.request<DownloadCrawlResult>(
+          'downloads/crawl',
+          { urls: slice.map((item) => item.url), ...(password ? { password } : {}) },
+          request.signal,
         );
-        if (!request.signal.aborted)
-          this.captured.update((current) => current.map((item) => results.get(item.id) ?? item));
+        if (request.signal.aborted) return;
+        this.captured.update((current) => this.withResults(current, slice, found));
       }
+    } catch (error) {
+      if (!request.signal.aborted)
+        this.error.set(
+          (error instanceof Error ? error.message : 'No se pudieron comprobar los enlaces.') +
+            ' Pulsa «Volver a comprobar» para repetir los pendientes.',
+        );
     } finally {
       if (this.captureRequest === request) this.captureRequest = undefined;
       this.checking.set(false);
     }
   }
 
+  /** Replaces every checked address with what JDownloader found in it (one or many links). */
+  private withResults(
+    current: CapturedLink[],
+    checked: CapturedLink[],
+    found: DownloadCrawlResult['items'],
+  ): CapturedLink[] {
+    const ids = new Set(checked.map((item) => item.id));
+    const listed = new Set(current.filter((item) => !ids.has(item.id)).map((item) => item.url));
+    const convert = (entry: DownloadCrawlResult['items'][number], from?: CapturedLink) => {
+      if (listed.has(entry.url)) return [];
+      listed.add(entry.url);
+      const { status } = entry.check;
+      return [
+        {
+          id: from?.id ?? requestId(),
+          url: entry.url,
+          ref: entry.ref,
+          host: entry.host || detectHost(entry.url),
+          check: entry.check,
+          // A new check keeps what the user had already selected or cleared.
+          selected: from?.check ? from.selected && this.canSelectLink(status) : status === 'online',
+        },
+      ];
+    };
+    const next = current.flatMap((item): CapturedLink[] => {
+      if (!ids.has(item.id)) return [item];
+      const own = found.filter((entry) => entry.source === item.url);
+      if (!own.length)
+        return [
+          {
+            ...item,
+            check: { status: 'unknown', message: 'Sin respuesta del motor.' },
+            selected: false,
+          },
+        ];
+      return own.flatMap((entry) => convert(entry, own.length === 1 ? item : undefined));
+    });
+    return [...next, ...found.filter((entry) => !entry.source).flatMap((entry) => convert(entry))];
+  }
+
   canSelectLink(status?: DownloadLinkStatus) {
-    // CAPTCHA and account walls can still be completed manually in the browser.
-    return (
-      status === 'online' ||
-      status === 'warning' ||
-      status === 'captcha' ||
-      status === 'account-required'
-    );
+    return status === 'online' || status === 'warning';
   }
 
   selectLink(id: string, selected: boolean) {
@@ -1585,6 +1425,7 @@ export class DownloadsView implements OnInit, OnDestroy {
         links.push({
           id: item.id,
           url: item.url,
+          ref: item.ref,
           name: item.check?.name,
           expectedParts: group.expected || undefined,
         });
@@ -1615,7 +1456,6 @@ export class DownloadsView implements OnInit, OnDestroy {
     this.adding.set(true);
     this.error.set('');
     const destination = this.destination();
-    const accountId = this.batchAccountId() || undefined;
     let added = 0;
     try {
       for (let offset = 0; offset < links.length && !this.destroyed; offset += 8) {
@@ -1623,7 +1463,6 @@ export class DownloadsView implements OnInit, OnDestroy {
         await this.api.request('downloads', {
           links: batch,
           destination,
-          ...(accountId ? { accountId } : {}),
         } satisfies Submission);
         added += batch.length;
         const submitted = new Set(batch.map((item) => item.id));
@@ -1650,8 +1489,6 @@ export class DownloadsView implements OnInit, OnDestroy {
     return this.changeSettings(async () => {
       const next = await this.api.request<DownloadSettings>('downloads/settings');
       this.settings.set(next);
-      if (this.batchAccountId() && !next.accounts.some((a) => a.id === this.batchAccountId()))
-        this.batchAccountId.set('');
     });
   }
 
@@ -1735,7 +1572,6 @@ export class DownloadsView implements OnInit, OnDestroy {
           });
           this.settings.update((current) => current && { ...current, accounts });
           if (this.accountDraft()?.id === account.id) this.editAccount(null);
-          if (this.batchAccountId() === account.id) this.batchAccountId.set('');
           this.settingsMessage.set('Cuenta eliminada.');
           this.api.toast('Cuenta eliminada.');
         });
@@ -1776,7 +1612,11 @@ export class DownloadsView implements OnInit, OnDestroy {
   }
 
   usesEmail(provider: DownloadAccountProvider) {
-    return isBuiltinProvider(provider) ? PROVIDER_META[provider].usesEmail : false;
+    return !!this.loginLabel(provider);
+  }
+
+  loginLabel(provider: DownloadAccountProvider) {
+    return isBuiltinProvider(provider) ? PROVIDER_META[provider].login : undefined;
   }
 
   secretLabel(provider: DownloadAccountProvider) {
@@ -2029,8 +1869,7 @@ export class DownloadsView implements OnInit, OnDestroy {
   linkStatusTone(status?: DownloadLinkStatus): 'ok' | 'warn' | 'err' | 'muted' {
     if (status === 'online') return 'ok';
     if (status === 'offline') return 'err';
-    if (status === 'warning' || status === 'captcha' || status === 'account-required')
-      return 'warn';
+    if (status === 'warning') return 'warn';
     return 'muted';
   }
 

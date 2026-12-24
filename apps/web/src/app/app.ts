@@ -20,7 +20,7 @@ import { Tracks, EditableTrack } from './tracks';
 import { orderAudio } from './audio-order';
 import { sourceColor } from './source-color';
 import { MediaInfoState, MediaInfoView } from './mediainfo';
-import { DownloadsView, HANDOFF_PARAM } from './downloads';
+import { DownloadsView, EXTENSION_SOURCE } from './downloads';
 type Dialog =
   | 'mkdir'
   | 'rename'
@@ -182,8 +182,22 @@ export class AppComponent {
     cancelled: 'Cancelado',
     interrupted: 'Interrumpido',
   };
+  /** The browser extension holds links until the downloads view can receive them. */
+  private linksWaiting = new URLSearchParams(location.search).has('mx-capture');
   constructor() {
+    window.addEventListener('message', (event: MessageEvent) => {
+      const data = event.data as { source?: unknown; type?: unknown } | null;
+      if (event.source !== window || data?.source !== EXTENSION_SOURCE) return;
+      if (data.type !== 'pending') return;
+      this.linksWaiting = true;
+      this.openWaitingLinks();
+    });
     void this.session();
+  }
+  private openWaitingLinks() {
+    if (!this.linksWaiting || !this.authenticated()) return;
+    this.linksWaiting = false;
+    this.showDownloads(true);
   }
   private async session() {
     try {
@@ -196,7 +210,7 @@ export class AppComponent {
       this.authenticated.set(session.authenticated);
       this.adminName.set(session.username ?? '');
       if (session.authenticated) {
-        this.openHandoff();
+        this.openWaitingLinks();
         await this.api.connect();
       }
     } catch (error) {
@@ -204,10 +218,6 @@ export class AppComponent {
     } finally {
       this.starting.set(false);
     }
-  }
-  /** Links sent by the "Enviar a Muxplorer" bookmarklet open the download manager. */
-  private openHandoff() {
-    if (new URLSearchParams(location.search).has(HANDOFF_PARAM)) this.showDownloads(true);
   }
   private message(error: unknown) {
     return error instanceof Error ? error.message : String(error);
@@ -225,7 +235,7 @@ export class AppComponent {
       this.username = '';
       this.configured.set(true);
       this.authenticated.set(true);
-      this.openHandoff();
+      this.openWaitingLinks();
       await this.api.connect();
     } catch (error) {
       this.error.set(this.message(error));

@@ -18,9 +18,9 @@
           current.engine.status === 'unavailable' || current.engine.status === 'misconfigured'
         "
       ></span>
-      @switch (current.engine.status) { @case ('connected') { Gopeed {{ current.engine.version }} }
-      @case ('disabled') { Gopeed desactivado } @case ('connecting') { Conectando con Gopeed… }
-      @default { Gopeed desconectado } }
+      @switch (current.engine.status) { @case ('connected') { {{ current.engine.version }} } @case
+      ('disabled') { Descargas desactivadas } @case ('connecting') { Iniciando JDownloader… }
+      @default { Motor desconectado } }
     </span>
     } @if (tab() !== 'capture') {
     <button class="button primary compact" type="button" (click)="openTab('capture')">
@@ -221,17 +221,16 @@ globalCaptchaTarget(gCaptcha);
     <mx-icon name="ShieldCheck" [size]="17" />
     <div class="dl-banner-text">
       <strong>
-        {{ counts().manual === 1 ? 'Una descarga gratuita' : counts().manual + ' descargas
-        gratuitas' }} en manos del servidor.
+        {{ counts().manual === 1 ? 'Una descarga espera' : counts().manual + ' descargas esperan' }}
+        al alojamiento.
       </strong>
-      Muxplorer sigue los pasos del proveedor y respeta sus esperas mediante los conectores de
-      JDownloader. Si aparece un CAPTCHA, podrás resolverlo aquí mismo o en una pestaña. @if
-      (extension() !== 'ready') { Para Turnstile, reCAPTCHA, hCaptcha o CutCaptcha instala la
-      extensión (Firefox o Chrome) desde Ajustes. }
+      JDownloader respeta las cuentas atrás y los límites de cada sitio y continúa solo. Si aparece
+      un CAPTCHA, resuélvelo aquí mismo. @if (extension() !== 'ready') { Para reCAPTCHA y hCaptcha
+      necesitas la extensión (Firefox o Chrome) de Ajustes. }
     </div>
     @if (filter() !== 'manual') {
     <button type="button" class="button compact secondary" (click)="setFilter('manual')">
-      Ver gratuitas
+      Ver en espera
     </button>
     }
   </div>
@@ -529,7 +528,7 @@ globalCaptchaTarget(gCaptcha);
       <div>
         <label class="dl-field-title" for="download-links">Enlaces de descarga</label>
         <p class="dl-card-sub">
-          Pega enlaces individuales, carpetas o acortadores (+6.000 conectores JDownloader), o
+          Pega enlaces individuales, carpetas o acortadores (todos los conectores de JDownloader), o
           enlaces magnet. También puedes soltar un archivo .txt, .dlc, .rsdf o .ccf, o usar
           Click’n’Load en tu navegador.
         </p>
@@ -629,37 +628,6 @@ globalCaptchaTarget(gCaptcha);
         </div>
       </div>
       }
-
-      <div class="dl-batch-field">
-        <div class="dl-batch-label">
-          <label for="batch-account">Cuenta para este lote</label>
-          <span class="mini-tag">Opcional</span>
-        </div>
-        @if (settings()?.accounts?.length) {
-        <select
-          id="batch-account"
-          class="dl-select"
-          [ngModel]="batchAccountId()"
-          (ngModelChange)="batchAccountId.set($event)"
-          name="batchAccount"
-          [disabled]="adding() || checking()"
-        >
-          <option value="">Automática (elegir según el enlace)</option>
-          @for (account of settings()!.accounts; track account.id) {
-          <option [value]="account.id">
-            {{ account.label }} · {{ providerName(account.provider) }} ({{
-            accountStates[account.status ?? 'unchecked'] }})
-          </option>
-          }
-        </select>
-        } @else {
-        <button type="button" class="dl-empty-account-hint" (click)="openTab('settings')">
-          <mx-icon name="KeyRound" [size]="15" />
-          <span>Sin cuentas guardadas · Añade cuentas prémium en Ajustes</span>
-          <mx-icon name="ChevronRight" [size]="14" />
-        </button>
-        }
-      </div>
 
       <div class="dl-batch-field">
         <div class="dl-batch-label">
@@ -969,6 +937,9 @@ globalCaptchaTarget(gCaptcha);
             @if (account.email) {
             <span>·</span>
             <span>{{ account.email }}</span>
+            } @if (account.message) {
+            <span>·</span>
+            <span>{{ account.message }}</span>
             } @if (account.checkedAt) {
             <span>·</span>
             <time [attr.datetime]="account.checkedAt">
@@ -1034,10 +1005,13 @@ globalCaptchaTarget(gCaptcha);
         <div class="eyebrow">CAPTCHA Y CLICK’N’LOAD</div>
         <h2>Extensión del navegador (Firefox y Chrome)</h2>
         <p class="dl-card-sub">
-          El servidor ejecuta los conectores de JDownloader y tu navegador solo resuelve el CAPTCHA
-          en el dominio real del proveedor. La extensión lo muestra dentro de Muxplorer (o lo abre
-          automáticamente en una pestaña si el sitio bloquea recuadros) e intercepta botones
-          Click’n’Load.
+          Tu navegador resuelve los reCAPTCHA y hCaptcha en el dominio real del alojamiento y
+          JDownloader continúa en el servidor. También captura los botones Click’n’Load y añade
+          «Enviar a Muxplorer» al menú contextual.
+        </p>
+        <p class="dl-card-sub">
+          Los sitios protegidos con Cloudflare Turnstile o CutCaptcha no se pueden resolver a mano
+          en JDownloader: necesitan una cuenta prémium o un servicio Debrid.
         </p>
       </div>
       <span
@@ -1072,12 +1046,12 @@ globalCaptchaTarget(gCaptcha);
     }
   </article>
 
-  <!-- Card 3: Motor Gopeed -->
+  <!-- Card 3: Motor de descargas -->
   <article class="dl-card dl-settings-card">
     <div class="dl-card-header">
       <div>
         <div class="eyebrow">MOTOR DEL SERVIDOR</div>
-        <h2>Estado de Gopeed</h2>
+        <h2>Estado del motor</h2>
         <p class="dl-card-sub">
           Las descargas se realizan en un área temporal aislada y se publican de forma atómica al
           completarse.
@@ -1094,7 +1068,7 @@ globalCaptchaTarget(gCaptcha);
       </span>
       <div class="dl-title-col">
         <div class="dl-title-row">
-          <strong>Gopeed {{ current.engine.version || '' }}</strong>
+          <strong>{{ current.engine.version || 'JDownloader' }}</strong>
           <span class="dl-badge" [class]="available() ? 'ok' : 'err'">
             @switch (current.engine.status) { @case ('connected') { Conectado } @case ('disabled') {
             Desactivado } @case ('connecting') { Conectando } @default { Desconectado } }
@@ -1128,11 +1102,10 @@ globalCaptchaTarget(gCaptcha);
     <div class="dl-capabilities">
       <span><mx-icon name="Globe" [size]="13" />HTTP / HTTPS</span>
       <span><mx-icon name="Layers" [size]="13" />Magnet / BitTorrent</span>
-      <span><mx-icon name="ShieldCheck" [size]="13" />MEGA nativo cifrado</span>
       <span
-        ><mx-icon name="Puzzle" [size]="13" />Conectores JDownloader @if (config.connectorVersion) {
-        (r{{ config.connectorVersion }}) } @if (config.supportedHosts?.length) { · {{
-        config.supportedHosts!.length }} cuentas }</span
+        ><mx-icon name="Puzzle" [size]="13" />Conectores JDownloader @if
+        (config.supportedHosts?.length) { · cuentas de {{ config.supportedHosts!.length }} sitios
+        }</span
       >
       <span><mx-icon name="Package" [size]="13" />DLC / Click’n’Load / Multiparte</span>
     </div>
@@ -1181,11 +1154,6 @@ globalCaptchaTarget(gCaptcha);
       <span class="tabular muted-text">{{ bytes(item.check.total) }}</span>
       }
       <span class="dl-badge" [class]="tone">{{ linkState(item.check?.status) }}</span>
-      @if (item.check?.status === 'captcha' || item.check?.status === 'account-required') {
-      <a class="button compact ghost" [href]="item.url" target="_blank" rel="noopener noreferrer">
-        <mx-icon name="ExternalLink" [size]="13" />Abrir enlace
-      </a>
-      }
       <button
         type="button"
         class="icon-button"
@@ -1448,62 +1416,7 @@ globalCaptchaTarget(gCaptcha);
         </span>
         }
       </div>
-      } } @else {
-      <div class="dl-manual-text">
-        <mx-icon name="AlertTriangle" [size]="14" />
-        <span>
-          {{ manual.message || 'El proveedor necesita el navegador.' }} Abre
-          <strong>{{ manual.host }}</strong>, completa la descarga y envía el enlace final @if
-          (extension() === 'ready') { (la extensión lo enviará sola) } @else { (con el marcador
-          <a
-            class="dl-bookmarklet"
-            [href]="bookmarklet"
-            title="Arrástralo a la barra de marcadores"
-            (click)="$event.preventDefault()"
-            >Enviar a Muxplorer</a
-          >
-          o pegándolo aquí) }.
-        </span>
-      </div>
-      <div class="dl-manual-row">
-        <button
-          type="button"
-          class="button compact primary"
-          [disabled]="busy().has(task.id)"
-          (click)="solve(task)"
-        >
-          <mx-icon name="ExternalLink" [size]="14" />Abrir en el navegador
-        </button>
-        <input
-          type="url"
-          class="dl-manual-input"
-          placeholder="Pega aquí el enlace final de descarga"
-          [attr.aria-label]="'Enlace final de ' + task.name"
-          [disabled]="busy().has(task.id)"
-          [ngModel]="finalLinks()[task.id] ?? ''"
-          (ngModelChange)="setFinalLink(task.id, $event)"
-          (keydown.enter)="completeManual(task)"
-        />
-        <button
-          type="button"
-          class="icon-button"
-          title="Pegar del portapapeles"
-          aria-label="Pegar del portapapeles"
-          [disabled]="busy().has(task.id)"
-          (click)="pasteFinalLink(task)"
-        >
-          <mx-icon name="ClipboardPaste" [size]="14" />
-        </button>
-        <button
-          type="button"
-          class="button compact secondary"
-          [disabled]="busy().has(task.id) || !(finalLinks()[task.id] ?? '').trim()"
-          (click)="completeManual(task)"
-        >
-          <mx-icon name="Play" [size]="14" />Continuar
-        </button>
-      </div>
-      }
+      } }
     </div>
     } @else if (task.error) {
     <div class="dl-task-error" role="alert">
@@ -1627,7 +1540,7 @@ destination(); @if (initialLoc) {
             <option [value]="option[0]">{{ option[1] }}</option>
             }
             <option [value]="customProviderSentinel">
-              Otro alojamiento o Debrid (JDownloader · 700+ sitios)…
+              Otro alojamiento o Debrid (700+ sitios)…
             </option>
           </select>
         </label>
@@ -1686,15 +1599,14 @@ destination(); @if (initialLoc) {
         </label>
         } @else if (usesEmail(activeProvider)) {
         <label>
-          Correo de {{ providerName(activeProvider) }}
+          {{ loginLabel(activeProvider) }}
           <input
             name="email"
-            type="email"
+            type="text"
             autocomplete="off"
             [(ngModel)]="draft.email"
             required
             maxlength="254"
-            placeholder="nombre@ejemplo.com"
             [disabled]="saving()"
           />
         </label>
@@ -1717,7 +1629,7 @@ destination(); @if (initialLoc) {
               [placeholder]="
                 accountSecretRequired() ? '' : 'Dejar en blanco para conservarla'
               "
-              maxlength="1024"
+              maxlength="64000"
               [disabled]="saving()"
             />
             <button
@@ -1807,13 +1719,9 @@ destination(); @if (initialLoc) {
         {{ modal.target.title }} @if (modal.target.captcha.explain) { · {{
         modal.target.captcha.explain }} }
       </p>
-      <iframe
-        class="dl-captcha-frame"
-        title="CAPTCHA del proveedor"
-        allow="fullscreen; clipboard-read; clipboard-write"
-        [src]="modal.src"
-      ></iframe>
-      @if (!captchaMounted()) {
+      @if (modal.src) {
+      <iframe class="dl-captcha-frame" title="CAPTCHA del proveedor" [src]="modal.src"></iframe>
+      } @if (!captchaMounted()) {
       <p class="dl-captcha-status">
         <mx-icon name="LoaderCircle" class="spinning" [size]="13" />
         Cargando widget en {{ modal.target.host }}… Si el sitio bloquea recuadros incrustados, se

@@ -8,18 +8,18 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
     'Requiere el fixture local de Gopeed en Docker.',
   );
   await page.goto('/');
-  test.setTimeout(60_000);
+  test.setTimeout(180_000);
   await page.getByLabel('Nombre de usuario').fill(process.env.MUX_DOWNLOAD_USER!);
   await page.getByLabel('Contraseña de administrador').fill(process.env.MUX_DOWNLOAD_PASSWORD!);
   await page.getByRole('button', { name: 'Entrar en Muxplorer' }).click();
   await page.getByRole('button', { name: 'Descargas', exact: true }).click();
   await expect(page.getByRole('heading', { name: /Descargas/ })).toBeVisible();
-  await expect(page.getByText(/Gopeed v?1\.9\.3/)).toBeVisible();
+  await expect(page.getByText(/JDownloader \d+/).first()).toBeVisible();
 
   // Ajustes separados
   await page.getByRole('tab', { name: /Ajustes/ }).click();
   await expect(page.getByText(/Extensión del navegador \(Firefox y Chrome\)/)).toBeVisible();
-  await expect(page.getByText(/Conectores JDownloader/)).toBeVisible();
+  await expect(page.locator('.dl-capabilities')).toContainText(/cuentas de \d{3} sitios/);
   await page.getByRole('button', { name: 'Añadir cuenta' }).click();
   const accountDialog = page.getByRole('dialog');
   const provider = accountDialog.getByRole('combobox', { name: 'Proveedor' });
@@ -33,10 +33,10 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   await accountDialog.getByLabel('Nombre de la cuenta').fill('Cuenta de prueba');
   await accountDialog.getByLabel('Clave API', { exact: true }).fill('fixture-secret-account');
   await accountDialog.getByRole('button', { name: 'Guardar cuenta' }).click();
-  // Saving verifies the key against the real 1fichier API, which may throttle (7 s timeout).
+  // Saving logs in through JDownloader and waits for the host's real answer.
   await expect(page.getByRole('list', { name: 'Cuentas guardadas' })).toContainText(
     'Cuenta de prueba',
-    { timeout: 15_000 },
+    { timeout: 60_000 },
   );
   await page.getByRole('button', { name: 'Editar Cuenta de prueba' }).click();
   await expect(page.getByRole('dialog').getByRole('textbox', { name: /Clave API/ })).toHaveValue(
@@ -84,16 +84,17 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   const add = captured.getByRole('button', { name: 'Añadir seleccionados a descargas' });
   const selection = captured.getByRole('status').filter({ hasText: 'seleccionado' });
   await expect(allOnline).toBeChecked();
-  await captured.getByRole('button', { name: 'Dudosos 3' }).click();
-  await expect(captured.getByText('Dudoso', { exact: true })).toHaveCount(3);
-  await expect(captured.getByText('Archivo sin extensión.')).toBeVisible();
+  // A file without an extension is a file; a web page is not; an unknown size is doubtful.
+  await expect(captured.getByRole('checkbox', { name: /4RMGU/ })).toBeChecked();
+  await expect(captured.getByText(/JDownloader no encuentra ningún archivo/)).toHaveCount(1);
+  await captured.getByRole('button', { name: 'Dudosos 1' }).click();
+  await expect(captured.getByText('Dudoso', { exact: true })).toHaveCount(1);
   await expect(captured.getByText('Tamaño sin confirmar.')).toBeVisible();
-  await expect(captured.getByText('El enlace puede apuntar a una página web.')).toBeVisible();
   await expect(captured.getByText('browser.txt', { exact: true })).toHaveCount(0);
-  const warningLink = captured.getByRole('checkbox', { name: /4RMGU/ });
+  const warningLink = captured.getByRole('checkbox', { name: /unknown-size/ });
   await expect(warningLink).not.toBeChecked();
   await warningLink.check();
-  await expect(selection).toContainText('5 seleccionados');
+  await expect(selection).toContainText('6 seleccionados');
   await captured.getByRole('button', { name: 'Deseleccionar todo' }).click();
   await expect(warningLink).not.toBeChecked();
   await expect(allOnline).not.toBeChecked();
@@ -101,13 +102,13 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   await captured.getByRole('button', { name: 'Volver a comprobar' }).click();
   await expect(allOnline).toBeEnabled();
   await expect(add).toBeDisabled();
-  await captured.getByRole('button', { name: 'En línea 4' }).click();
+  await captured.getByRole('button', { name: 'En línea 5' }).click();
   const singleLink = captured.getByRole('checkbox', { name: 'browser.txt', exact: true });
   await singleLink.check();
   await expect(selection).toContainText('1 seleccionado ·');
   await expect(add).toBeEnabled();
   await allOnline.check();
-  await expect(selection).toContainText('4 seleccionados');
+  await expect(selection).toContainText('5 seleccionados');
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.setViewportSize({ width: 1512, height: 982 });
@@ -121,15 +122,15 @@ test('Descargas recibe progreso, separa ajustes, conserva el explorador y selecc
   await queue.getByRole('button', { name: /browser\.rar/ }).click();
   await expect(queue.getByText('browser.part03.rar', { exact: true })).toBeVisible();
   // Loose links added together form one collapsible package with its total progress.
-  const batch = queue.getByRole('button', { name: /2 enlaces/ });
+  const batch = queue.getByRole('button', { name: /3 enlaces/ });
   await expect(batch).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByRole('progressbar', { name: /Progreso de .*2 enlaces/ })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: /Progreso de .*3 enlaces/ })).toBeVisible();
   await batch.click();
-  const parts = queue.getByRole('list', { name: /Partes de .*2 enlaces/ });
+  const parts = queue.getByRole('list', { name: /Partes de .*3 enlaces/ });
   const slow = parts.getByRole('listitem').filter({ hasText: 'slow.bin' });
   await expect(slow.getByText('Descargando')).toBeVisible({ timeout: 15_000 });
   await expect(slow.getByText(/Restan/)).toBeVisible({ timeout: 15_000 });
-  await expect(queue.getByRole('combobox', { name: /Prioridad de .*2 enlaces/ })).toHaveValue(
+  await expect(queue.getByRole('combobox', { name: /Prioridad de .*3 enlaces/ })).toHaveValue(
     'normal',
   );
   await expect(page.getByRole('combobox', { name: 'Descargas en paralelo' })).toHaveValue(/: 3$/);

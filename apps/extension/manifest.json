@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Muxplorer · Conectores, CAPTCHA y Click’n’Load",
-  "version": "1.1.0",
-  "description": "Resuelve CAPTCHAs de cualquier alojamiento en Muxplorer (o en pestaña), captura enlaces y soporta Click’n’Load en Firefox y Chrome.",
-  "minimum_chrome_version": "116",
+  "name": "Muxplorer · CAPTCHA y Click’n’Load",
+  "version": "2.0.0",
+  "description": "Resuelve reCAPTCHA y hCaptcha de los alojamientos para Muxplorer, recibe Click’n’Load y envía enlaces desde el menú contextual.",
+  "minimum_chrome_version": "120",
   "browser_specific_settings": {
     "gecko": {
       "id": "extension@muxplorer.local",
@@ -11,12 +11,11 @@
     }
   },
   "permissions": [
+    "contextMenus",
     "declarativeNetRequestWithHostAccess",
+    "scripting",
     "storage",
-    "tabs",
-    "webRequest",
-    "downloads",
-    "contextMenus"
+    "webRequest"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {
@@ -26,18 +25,23 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "all_frames": true,
-      "run_at": "document_start"
+      "js": ["bridge.js"],
+      "run_at": "document_end"
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["jdcheck.js"],
+      "resources": [
+        "cnl/jdcheck.js",
+        "cnl/crossdomain.xml",
+        "cnl/hello.txt",
+        "cnl/success.txt",
+        "cnl/received.html"
+      ],
       "matches": ["<all_urls>"]
     }
   ],
   "options_ui": { "page": "options.html", "open_in_tab": true },
-  "action": { "default_title": "Muxplorer · Conectores y CAPTCHA" },
+  "action": { "default_title": "Muxplorer" },
   "icons": { "128": "icon.png" }
 }

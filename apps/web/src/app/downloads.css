@@ -142,16 +142,6 @@
   border-color: #3d4270;
   color: #c5c9f0;
 }
-.dl-bookmarklet {
-  display: inline-block;
-  padding: 0.05rem 0.5rem;
-  border-radius: 999px;
-  border: 1px dashed #7a80c8;
-  color: #dfe2ff;
-  text-decoration: none;
-  cursor: grab;
-  white-space: nowrap;
-}
 .dl-manual {
   display: grid;
   gap: 0.5rem;

@@ -8,7 +8,7 @@ import path from 'node:path';
 const temporary = mkdtempSync(path.join(os.tmpdir(), 'mux-dl-'));
 const project = 'mux-dl-' + Date.now();
 const fixture = project + '-fixture';
-const image = process.env.MUXPLORER_IMAGE ?? 'muxplorer:0.8.0';
+const image = process.env.MUXPLORER_IMAGE ?? 'muxplorer:0.9.0';
 const token = randomBytes(32).toString('hex');
 const username = 'download-admin';
 const password = 'Muxplorer-download-test-2026';
@@ -24,7 +24,7 @@ const docker = (...args) =>
   execFileSync('docker', args, {
     env,
     encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
+    maxBuffer: 16 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
 const override = path.join(temporary, 'compose.yml');
@@ -85,8 +85,8 @@ const fixtureCode = String.raw`
       res.end(data);
       return;
     }
-    const slow = name === 'slow.bin' || name === 'cancel.bin';
-    const size = slow ? 1024 * 1024 : 12;
+    const slow = ['slow.bin', 'cancel.bin', 'crash.bin'].includes(name);
+    const size = slow ? 4 * 1024 * 1024 : 12;
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     const start = range ? Number(range[1]) : 0;
     const end = range && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -111,82 +111,6 @@ const fixtureCode = String.raw`
     }, 450);
     res.on('close', () => clearInterval(timer));
   }).listen(8080, '0.0.0.0');
-`;
-
-// Exercise the real MEGA decryption library without contacting remote services.
-const megaFixture = String.raw`
-  const assert = require('node:assert/strict');
-  const { randomUUID, createCipheriv } = require('node:crypto');
-  const { mkdir, mkdtemp, readFile, rm } = require('node:fs/promises');
-  const { setTimeout: delay } = require('node:timers/promises');
-  const { encrypt } = require('megajs');
-  require('reflect-metadata');
-  const { Store } = require('./dist/store');
-  const { DownloadAccounts } = require('./dist/download-accounts');
-  const { MegaDownloads } = require('./dist/mega-downloads');
-  const { DownloadPublication } = require('./dist/download-publication');
-  const { Files } = require('./dist/files');
-  const { Processes } = require('./dist/process');
-  const { Paths } = require('./dist/paths');
-
-  async function main() {
-    const content = Buffer.from('Test payload for MEGA');
-    const key = Buffer.alloc(24, 42);
-    const encoder = encrypt(key);
-    encoder.end(Buffer.from(content));
-    const chunks = [];
-    for await (const chunk of encoder) chunks.push(chunk);
-    const ciphertext = Buffer.concat(chunks);
-    const attributes = Buffer.alloc(32);
-    attributes.write('MEGA{"n":"mega-fixture.txt"}');
-    const cipher = createCipheriv('aes-128-cbc', key.subarray(0, 16), Buffer.alloc(16));
-    cipher.setAutoPadding(false);
-    const at = Buffer.concat([cipher.update(attributes), cipher.final()]).toString('base64url');
-    const source = 'https://mega.nz/file/AbCd1234#' + encoder.key.toString('base64url');
-    let corrupt = false;
-    globalThis.fetch = async (input, init) => {
-      const url = new URL(input);
-      if (url.hostname === 'g.api.mega.co.nz') {
-        const [request] = JSON.parse(init.body);
-        assert.equal(request.p, 'AbCd1234');
-        return Response.json([{ at, s: content.length, g: 'https://fixture.userstorage.mega.co.nz/file' }]);
-      }
-      assert.equal(url.hostname, 'fixture.userstorage.mega.co.nz');
-      return new Response(corrupt ? Buffer.alloc(ciphertext.length) : ciphertext);
-    };
-    const root = await mkdtemp('/tmp/mux-mega-');
-    const store = new Store(root + '/config');
-    const volumes = { downloads: root + '/downloads', plex: root + '/plex' };
-    const stage = root + '/stage';
-    const publication = new DownloadPublication(new Files(new Paths(volumes), new Processes()), stage);
-    const accounts = new DownloadAccounts(store);
-    const mega = new MegaDownloads(store, accounts, publication);
-    try {
-      await Promise.all([...Object.values(volumes), stage].map((name) => mkdir(name)));
-      for (const expected of ['done', 'failed']) {
-        const requestId = randomUUID();
-        await publication.createStage(requestId);
-        const id = mega.add(source, requestId);
-        const deadline = Date.now() + 5000;
-        while (mega.get(id).status === 'running' && Date.now() < deadline) await delay(20);
-        const task = mega.get(id);
-        assert.equal(task.status, expected, task.error);
-        if (!corrupt) {
-          await assert.rejects(mega.pause(id), { kind: 'rejected' });
-          const prepared = await publication.prepare(requestId, task);
-          await publication.commit(requestId, prepared, () => {}, () => {});
-          assert.deepEqual(await readFile(volumes.downloads + '/mega-fixture.txt'), content);
-        }
-        await mega.remove(id);
-        corrupt = true;
-      }
-    } finally {
-      await mega.onModuleDestroy();
-      store.close();
-      await rm(root, { recursive: true, force: true });
-    }
-  }
-  main().catch((error) => { console.error(error); process.exitCode = 1; });
 `;
 
 let base,
@@ -214,7 +138,7 @@ async function request(
   return data;
 }
 async function until(label, action, accept) {
-  const deadline = Date.now() + 65_000;
+  const deadline = Date.now() + 120_000;
   let latest;
   while (Date.now() < deadline) {
     let current;
@@ -238,11 +162,13 @@ async function until(label, action, accept) {
 const status = () => request('downloads/status');
 const task = (id) => request('downloads/' + id);
 const fixtureUrl = (name) => 'http://fixture:8080/' + name + '?key=fixture-secret';
-async function create(name, url = fixtureUrl(name), destination) {
+const crawl = async (...urls) =>
+  (await request('downloads/crawl', { status: 201, body: { urls } })).items;
+async function create(name, url = fixtureUrl(name), destination, ref) {
   const id = randomUUID();
   const result = await request('downloads', {
     status: 201,
-    body: { links: [{ id, url }], destination },
+    body: { links: [{ id, url, ref }], destination },
   });
   assert.deepEqual(result.ids, [id]);
   return id;
@@ -322,6 +248,8 @@ try {
     fixtureCode,
     metadata.toString('base64'),
   );
+  // JDownloader runs inside Muxplorer; Gopeed reaches the fixture through its own network.
+  docker('network', 'connect', '--alias', 'fixture', project + '_default', fixture);
   const mapping = compose('port', 'muxplorer', '8098').split(/\r?\n/)[0];
   base = 'http://' + mapping;
   await until(
@@ -348,8 +276,8 @@ try {
     body: { links: [{ id: randomUUID(), url: 'file:///etc/passwd' }] },
     status: 400,
   });
-  const engine = await until('Gopeed conectado', status, (data) => data?.status === 'connected');
-  assert.match(engine.version, /^v?1\.9\.3$/);
+  const engine = await until('JDownloader listo', status, (data) => data?.status === 'connected');
+  assert.match(engine.version, /^JDownloader \d+$/);
   const engineContainer = compose('ps', '-q', 'gopeed');
   assert.ok(engineContainer);
   assert.ok(
@@ -371,12 +299,30 @@ try {
     'wget -S -O /dev/null http://127.0.0.1:9999/api/v1/info 2>&1 || true',
   );
   assert.match(unauthenticated, /401 Unauthorized/);
-  const preview = await request('downloads/resolve', {
-    body: { url: fixtureUrl('preview.txt') },
-    status: 201,
-  });
-  assert.deepEqual(preview, { name: 'preview.txt', total: 12, files: 1 });
-  compose('exec', '-T', '-w', '/app/api', 'muxplorer', 'node', '-e', megaFixture);
+  // The local API stays inside the container.
+  assert.ok(!Object.keys(await request('downloads/status')).includes('port'));
+
+  // Links resolve at very different speeds. None may be lost, now or in later captures.
+  const urls = ['preview.txt', 'other.bin', 'missing-1.bin', 'third.rar'].map(
+    (name) => 'http://fixture:8080/' + name,
+  );
+  for (let round = 0; round < 5; round++) {
+    const items = await crawl(...urls);
+    assert.deepEqual(
+      items.map((item) => [item.source, item.check.status]),
+      urls.map((url) => [url, url.includes('missing') ? 'offline' : 'online']),
+    );
+  }
+  const [preview] = await crawl(urls[0]);
+  assert.equal(preview.check.name, 'preview.txt');
+  assert.equal(preview.check.total, 12);
+  assert.match(preview.ref, /^\d+$/);
+  const captured = await create('preview.txt', preview.url, undefined, preview.ref);
+  await until(
+    'enlace capturado publicado',
+    () => task(captured),
+    (data) => data?.status === 'completed',
+  );
 
   compose(
     'exec',
@@ -424,8 +370,7 @@ try {
     (data) =>
       Array.isArray(data?.supportedHosts) &&
       data.supportedHosts.length >= 600 &&
-      data.supportedHosts.includes('fileq.net') &&
-      Boolean(data.connectorVersion),
+      data.supportedHosts.includes('fileq.net'),
   );
   assert.ok(jdSettings.supportedHosts.includes('katfile.com'));
   const savedAccounts = await request('downloads/accounts', {
@@ -504,13 +449,46 @@ try {
     () => task(slow),
     (data) => data?.status === 'paused',
   );
+  // Web downloads do not depend on the torrent engine.
   compose('stop', 'gopeed');
-  await until('motor desconectado', status, (data) => data?.status === 'unavailable');
+  const alone = await create('alone.txt');
+  await until(
+    'descarga web sin Gopeed',
+    () => task(alone),
+    (data) => data?.status === 'completed',
+  );
+  compose('start', 'gopeed');
+
+  // A crash of JDownloader recovers by itself and keeps the running download.
+  const crash = await create('crash.bin');
+  await until(
+    'progreso antes del fallo',
+    () => task(crash),
+    (data) => data?.status === 'running' && data.downloaded > 0,
+  );
+  compose(
+    'exec',
+    '-T',
+    'muxplorer',
+    'node',
+    '-e',
+    "const f=require('fs');for(const p of f.readdirSync('/proc'))if(/^[0-9]+$/.test(p)&&f.readFileSync('/proc/'+p+'/cmdline','utf8').startsWith('java'))process.kill(+p,'SIGKILL')",
+  );
+  await until('fallo detectado', status, (data) => data?.status !== 'connected');
+  assert.notEqual((await task(crash)).status, 'missing');
   await request('files?root=downloads&path=');
   await request('downloads', {
     body: { links: [{ id: randomUUID(), url: fixtureUrl('offline.txt') }] },
     status: 503,
   });
+  await until('JDownloader recuperado', status, (data) => data?.status === 'connected');
+  await until(
+    'descarga completada tras el fallo',
+    () => task(crash),
+    (data) => data?.status === 'completed',
+  );
+  assert.deepEqual(file('crash.bin'), Buffer.alloc(4 * 1024 * 1024, 66));
+
   compose('restart', 'muxplorer');
   base = 'http://' + compose('port', 'muxplorer', '8098').split(/\r?\n/)[0];
   await until(
@@ -519,8 +497,7 @@ try {
     (data) => data?.status === 'ok',
   );
   assert.deepEqual(await request('downloads/' + done + '/location'), location);
-  compose('start', 'gopeed');
-  await until('Gopeed reiniciado', status, (data) => data?.status === 'connected');
+  await until('motor tras reinicio', status, (data) => data?.status === 'connected');
   await until(
     'pausa conservada',
     () => task(slow),
@@ -530,14 +507,14 @@ try {
   await until(
     'descarga reanudada',
     () => task(slow),
-    (data) => data?.status === 'running',
+    (data) => ['running', 'publishing', 'completed'].includes(data?.status),
   );
   await until(
     'archivo reanudado publicado',
     () => task(slow),
     (data) => data?.status === 'completed',
   );
-  assert.deepEqual(file('slow.bin'), Buffer.alloc(1024 * 1024, 66));
+  assert.deepEqual(file('slow.bin'), Buffer.alloc(4 * 1024 * 1024, 66));
 
   const cancelled = await create('cancel.bin');
   await until(
@@ -577,7 +554,7 @@ try {
   assert.equal(file(location.path).toString(), 'A'.repeat(12));
   assert.ok(!compose('logs', 'muxplorer').includes('fixture-secret'));
   console.log(
-    'Descargas: Gopeed real, controles, colisiones, autenticación, reinicio y publicación verificados.',
+    'Descargas: JDownloader y Gopeed reales, captura, fallos, controles, colisiones, autenticación, reinicio y publicación verificados.',
   );
 } finally {
   try {

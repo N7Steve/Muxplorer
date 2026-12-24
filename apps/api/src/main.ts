@@ -28,7 +28,7 @@ import { DOWNLOAD_PROVIDER } from './download-provider';
 import { DownloadAccounts } from './download-accounts';
 import { DownloadRouting } from './download-routing';
 import { JDownloaderEngine } from './jdownloader';
-import { MegaDownloads } from './mega-downloads';
+import { JdRuntime } from './jd-runtime';
 @Module({
   controllers: [PublicController, ApiController, DownloadsController],
   providers: [
@@ -48,7 +48,7 @@ import { MegaDownloads } from './mega-downloads';
     DownloadPublication,
     DownloadAccounts,
     GopeedDownloadProvider,
-    MegaDownloads,
+    JdRuntime,
     JDownloaderEngine,
     DownloadRouting,
     { provide: DOWNLOAD_PROVIDER, useExisting: DownloadRouting },

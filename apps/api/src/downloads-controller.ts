@@ -37,6 +37,10 @@ const batch = z
         z.strictObject({
           id,
           url,
+          ref: z
+            .string()
+            .regex(/^\d{1,19}$/)
+            .optional(),
           name: z.string().min(1).max(240).optional(),
           expectedParts: z.number().int().min(1).max(99999).optional(),
           package: z.strictObject({ id, name: z.string().trim().min(1).max(240) }).optional(),
@@ -44,7 +48,6 @@ const batch = z
       )
       .min(1),
     destination: location.optional(),
-    accountId: id.optional(),
   })
   .strict()
   .refine(
@@ -62,20 +65,6 @@ const pagination = z
   })
   .strict();
 const action = z.enum(['pause', 'resume', 'cancel', 'remove', 'publish', 'retry']);
-const webLink = z
-  .string()
-  .trim()
-  .max(4096)
-  .refine((value) => {
-    const parsed = URL.parse(value);
-    return (
-      !!parsed &&
-      ['http:', 'https:'].includes(parsed.protocol) &&
-      !parsed.username &&
-      !parsed.password &&
-      !/[\x00-\x20\x7f]/.test(value)
-    );
-  }, 'Introduce un enlace HTTP o HTTPS válido.');
 const bulk = z.discriminatedUnion('scope', [
   z.strictObject({
     scope: z.literal('all'),
@@ -91,41 +80,26 @@ const accountFields = {
   id: id.optional(),
   label: z.string().trim().min(1).max(80),
 };
-const token = z
-  .string()
-  .trim()
-  .min(1)
-  .max(1024)
-  .regex(/^[\x21-\x7e]+$/)
-  .optional();
+const secret = z.string().min(1).max(64_000).optional();
+// Every login goes through the host's JDownloader connector.
+const username = z.string().trim().min(1).max(254);
 const builtinAccount = z.discriminatedUnion('provider', [
-  z.strictObject({ ...accountFields, provider: z.literal('1fichier'), secret: token }),
   z.strictObject({
     ...accountFields,
-    provider: z.literal('1fichier-web'),
-    email: z.email().max(254),
-    secret: z.string().min(1).max(128).optional(),
-  }),
-  z.strictObject({ ...accountFields, provider: z.literal('real-debrid'), secret: token }),
-  z.strictObject({ ...accountFields, provider: z.literal('terabox'), secret: token }),
-  z.strictObject({ ...accountFields, provider: z.literal('katfile'), secret: token }),
-  z.strictObject({
-    ...accountFields,
-    provider: z.literal('nitroflare'),
-    email: z.email().max(254),
-    secret: token,
+    provider: z.literal('1fichier'),
+    secret: z.string().trim().min(1).max(1024).optional(),
   }),
   z.strictObject({
     ...accountFields,
-    provider: z.literal('rapidgator'),
+    provider: z.enum(['1fichier-web', 'mega', 'nitroflare', 'rapidgator', 'terabox']),
     email: z.email().max(254),
-    secret: z.string().min(1).max(1024).optional(),
+    secret,
   }),
   z.strictObject({
     ...accountFields,
-    provider: z.literal('mega'),
-    email: z.email().max(254),
-    secret: z.string().min(1).max(1024).optional(),
+    provider: z.enum(['real-debrid', 'katfile']),
+    email: username,
+    secret,
   }),
 ]);
 const customProvider = z
@@ -145,7 +119,7 @@ const customAccount = z.strictObject({
   ...accountFields,
   provider: customProvider,
   email: z.string().trim().min(1).max(254).optional(),
-  secret: z.string().min(1).max(1024).optional(),
+  secret,
 });
 const account = z.union([builtinAccount, customAccount]);
 const captchaIdParam = z
@@ -158,7 +132,6 @@ const crawlRequest = z
   .strictObject({
     urls: z.array(url).max(500).optional(),
     password: z.string().trim().min(1).max(240).optional(),
-    accountId: id.optional(),
     container: z
       .strictObject({
         name: z
@@ -210,34 +183,13 @@ export class DownloadsController {
   }
 
   @Post() add(@Body() body: unknown) {
-    const { links, destination, accountId } = parse(batch, body);
+    const { links, destination } = parse(batch, body);
     for (const link of links) if (link.name) safeName(link.name);
-    return this.downloads.add(links, destination, accountId);
-  }
-
-  @Post('resolve') analyze(@Body() body: unknown) {
-    const source = parse(z.strictObject({ url, accountId: id.optional() }), body);
-    return this.downloads.analyze(source.url, source.accountId);
-  }
-
-  @Post('check') check(@Body() body: unknown) {
-    const source = parse(z.strictObject({ url, accountId: id.optional() }), body);
-    return this.downloads.check(source.url, source.accountId);
+    return this.downloads.add(links, destination);
   }
 
   @Post('crawl') crawl(@Body() body: unknown) {
     return this.downloads.crawl(parse(crawlRequest, body));
-  }
-
-  @Post('handoff') handoff(@Body() body: unknown) {
-    const { page, links } = parse(
-      z.strictObject({
-        page: webLink.optional(),
-        links: z.array(webLink).max(50),
-      }),
-      body,
-    );
-    return this.downloads.handoff(page, links);
   }
 
   @Post('order') order(@Body() body: unknown) {
@@ -268,13 +220,11 @@ export class DownloadsController {
 
   @Get('settings') async settings() {
     const supportedHosts = await this.routing.supportedHosts();
-    const connectorVersion = this.routing.connectorVersion();
     return {
       destination: this.downloads.destination(),
       maxActive: this.downloads.maxActive(),
       accounts: this.accounts.list(),
       ...(supportedHosts.length ? { supportedHosts } : {}),
-      ...(connectorVersion ? { connectorVersion } : {}),
     };
   }
 
@@ -335,13 +285,6 @@ export class DownloadsController {
       body,
     );
     return this.downloads.answer(parse(id, value), captchaId, answer);
-  }
-
-  @Post(':id/complete') complete(@Param('id') value: string, @Body() body: unknown) {
-    return this.downloads.complete(
-      parse(id, value),
-      parse(z.strictObject({ url: webLink }), body).url,
-    );
   }
 
   @Post(':id/:action') command(@Param('id') value: string, @Param('action') operation: string) {

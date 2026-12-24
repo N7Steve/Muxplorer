@@ -19,11 +19,13 @@ ARG TARGETARCH
 ARG SEVENZIP_VERSION=26.05
 ARG SEVENZIP_SHA256=22cf82fcc6eb7474f1d5bb4f02c0f8ebd573a718089d6833dc30f8350a3b232e
 RUN test "$TARGETARCH" = amd64 && curl -fL "https://github.com/ip7z/7zip/releases/download/${SEVENZIP_VERSION}/7z${SEVENZIP_VERSION%%.*}${SEVENZIP_VERSION##*.}-linux-x64.tar.xz" -o 7zip.tar.xz && echo "$SEVENZIP_SHA256  7zip.tar.xz" | sha256sum -c - && mkdir sevenzip && tar -xJf 7zip.tar.xz -C sevenzip
-# 2.0.0 crashes when opening Blu-ray ISOs/folders on Linux. Pin the working engine.
-ARG MAKEMKV_VERSION=1.18.4
-ARG MAKEMKV_OSS_SHA256=8590063648d42ec2a958b74573d7022f0f4c334e4e4fe7dd53b70c6e748ba453
-ARG MAKEMKV_BIN_SHA256=cee56de0baa5531abed16bd862742d308d772b4ab4dae16ee865bf74f04a1608
-RUN curl --retry 3 -fL "https://www.makemkv.com/download/old/makemkv-oss-${MAKEMKV_VERSION}.tar.gz" -o oss.tar.gz && echo "$MAKEMKV_OSS_SHA256  oss.tar.gz" | sha256sum -c - && curl --retry 3 -fL "https://www.makemkv.com/download/old/makemkv-bin-${MAKEMKV_VERSION}.tar.gz" -o bin.tar.gz && echo "$MAKEMKV_BIN_SHA256  bin.tar.gz" | sha256sum -c - && tar -xzf oss.tar.gz && tar -xzf bin.tar.gz
+# 2.0.0 crashes when opening Blu-ray ISOs/folders on Linux; 2.1.0 fixes it.
+ARG MAKEMKV_VERSION=2.1.0
+ARG MAKEMKV_OSS_SHA256=352123e47030b2445817900f4553940935e973490831e5bae10dc724903f3161
+ARG MAKEMKV_BIN_SHA256=4f8b9d23bca6721193faf65be88acfa02513a7a683cb4deaf87cf17170c51b79
+# A version moves to old/ when the next one appears, and its former address then redirects to the
+# new version: try both and accept only the pinned files.
+RUN fetch() { for base in download/old download; do curl --retry 3 -fsSL "https://www.makemkv.com/$base/makemkv-$1-${MAKEMKV_VERSION}.tar.gz" -o "$1.tar.gz" && echo "$2  $1.tar.gz" | sha256sum -c - && return 0; done; return 1; }; fetch oss "$MAKEMKV_OSS_SHA256" && fetch bin "$MAKEMKV_BIN_SHA256" && tar -xzf oss.tar.gz && tar -xzf bin.tar.gz
 RUN cd makemkv-oss-${MAKEMKV_VERSION} && ./configure --disable-gui --prefix=/usr && make -j2 && make install DESTDIR=/install
 # Repackage the unchanged Linux binary + data + EULA under the explicit Linux-package exception.
 RUN mkdir -p /install/usr/bin /install/usr/share/MakeMKV /licenses && install -m 0755 makemkv-bin-${MAKEMKV_VERSION}/bin/amd64/makemkvcon /install/usr/bin/makemkvcon && cp makemkv-bin-${MAKEMKV_VERSION}/src/share/* /install/usr/share/MakeMKV/ && cp makemkv-bin-${MAKEMKV_VERSION}/src/eula_en_linux.txt /licenses/makemkv.txt && cp makemkv-oss-${MAKEMKV_VERSION}/License.txt /licenses/makemkv-oss.txt && cp makemkv-oss-${MAKEMKV_VERSION}/mmccextr/License.txt /licenses/mmccextr.txt && cp sevenzip/License.txt /licenses/7zip.txt
@@ -34,12 +36,12 @@ ARG MKVTOOLNIX_SHA256=0b5d6ad3ad129d5df1d8eb6075826430e51bf1008d6a1e0fcfab4bdc5f
 RUN curl --retry 3 -fL "https://mkvtoolnix.download/debian/pool/bookworm/main/m/mkvtoolnix/mkvtoolnix_${MKVTOOLNIX_VERSION}_amd64.deb" -o mkvtoolnix.deb && echo "$MKVTOOLNIX_SHA256  mkvtoolnix.deb" | sha256sum -c -
 
 FROM debian:bookworm-slim AS jdownloader
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates subversion openjdk-17-jdk-headless ant python3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
-ARG JD_AWU_REV=4853
-ARG JD_SVN_REV=54208
-COPY docker/jdownloader-build.sh docker/jdownloader-patch.py ./
-RUN bash ./jdownloader-build.sh
+# Change this value to refresh the bundled copy; running containers update themselves.
+ARG JD_SEED=2026-12-24
+COPY docker/jdownloader-install.sh ./
+RUN bash ./jdownloader-install.sh
 
 FROM node:24-bookworm-slim AS production
 LABEL org.opencontainers.image.source="https://github.com/N7Steve/Muxplorer" \
@@ -52,7 +54,7 @@ COPY --from=tools /build/sevenzip/7zz /usr/local/bin/7zz
 COPY --from=tools /licenses/ /app/licenses/
 COPY --from=jdownloader /install/app/jdownloader/ /app/jdownloader/
 COPY --from=jdownloader /licenses/jdownloader/ /app/licenses/jdownloader/
-RUN ldconfig && mkdir -p /config/makemkv/.MakeMKV /config/jdownloader /data/downloads /data/plex && chown -R 1000:1000 /config
+RUN ldconfig && mkdir -p /config/makemkv/.MakeMKV /config/jd2 /data/downloads /data/plex && chown -R 1000:1000 /config
 WORKDIR /app
 COPY --from=build /production/ ./api/
 COPY --from=build /src/apps/web/dist/browser/ ./web/

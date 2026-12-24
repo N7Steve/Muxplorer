@@ -14,6 +14,14 @@ Las pruebas usan archivos temporales y contenedores desechables con dos tmpfs in
 | Ambos YAML mediante `docker compose ... config --quiet` | Correctos                                                                                              |
 | Healthcheck del contenedor de pruebas                   | Estado healthy tras ejecutar operaciones y reiniciar el contenedor                                     |
 
+## Cambios 0.9.0 — 24 de diciembre de 2026
+
+- Capturas repetidas y en paralelo con el JDownloader oficial sin perder enlaces, también en el lote que la 0.8.0 dejaba sin detectar. Descarga real de 60 MB con pausa, reanudación, reinicio y muerte forzada de JDownloader.
+- Actualización de una pila 0.8.0 a 0.9.0 con los mismos volúmenes: historial y cuentas conservados; una contraseña falsa se muestra como rechazada.
+- `pnpm test:extension`: 33 comprobaciones en Chromium con las claves públicas de prueba de reCAPTCHA y hCaptcha.
+- MakeMKV 2.1.0 abre, convierte y publica los fixtures ISO y BDMV que provocaban el cierre de la 2.0.0.
+- Sin comprobar: cuentas prémium reales, CAPTCHA de sitios reales y descargas de 1fichier (rechaza la IP del equipo de pruebas).
+
 ## Cambios 0.1.6 — 30 de octubre de 2026
 
 - Remux real desde navegador con tres fuentes: colores distintos y coincidentes entre archivos y pistas, rechazo de duplicados, retirada de una fuente intermedia y selección correcta después de renumerar los orígenes.

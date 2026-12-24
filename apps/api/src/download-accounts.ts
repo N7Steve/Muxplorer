@@ -17,12 +17,13 @@ export class DownloadAccounts {
   }
 
   list(): DownloadAccount[] {
-    return this.records().map(({ id, provider, label, email, status, checkedAt }) => ({
+    return this.records().map(({ id, provider, label, email, status, message, checkedAt }) => ({
       id,
       provider,
       label,
       email,
       ...(status && { status, checkedAt }),
+      ...(message && { message }),
     }));
   }
 
@@ -42,7 +43,11 @@ export class DownloadAccounts {
       label: input.label,
       email: input.email,
       secret: input.secret ? this.seal(input.secret, id) : previous!.secret,
-      ...(!input.secret && { status: previous?.status, checkedAt: previous?.checkedAt }),
+      ...(!input.secret && {
+        status: previous?.status,
+        message: previous?.message,
+        checkedAt: previous?.checkedAt,
+      }),
     };
     if (previous) accounts[accounts.indexOf(previous)] = record;
     else accounts.push(record);
@@ -64,13 +69,18 @@ export class DownloadAccounts {
     return { ...account, secret: this.unseal(account.secret, id) };
   }
 
-  async check(id: string, verify: (account: AccountRecord) => Promise<DownloadAccountStatus>) {
+  async check(
+    id: string,
+    verify: (
+      account: AccountRecord,
+    ) => Promise<{ status: DownloadAccountStatus; message?: string }>,
+  ) {
     const before = this.records().find((item) => item.id === id);
     if (!before) throw new NotFoundException('Cuenta de descarga no encontrada.');
     const checkedAt = new Date().toISOString();
-    const status = await Promise.resolve()
+    const { status, message } = await Promise.resolve()
       .then(() => verify(this.get(id)))
-      .catch(() => 'unavailable' as const);
+      .catch(() => ({ status: 'unavailable' as const, message: undefined }));
     const accounts = this.records();
     const current = accounts.find((item) => item.id === id);
     if (
@@ -79,7 +89,7 @@ export class DownloadAccounts {
       current.email === before.email &&
       (!current.checkedAt || current.checkedAt <= checkedAt)
     ) {
-      Object.assign(current, { status, checkedAt });
+      Object.assign(current, { status, message, checkedAt });
       this.store.set('downloadAccounts', JSON.stringify(accounts));
     }
     return this.list();

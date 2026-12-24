@@ -2,7 +2,7 @@
 <html lang="es">
   <head>
     <meta charset="utf-8" />
-    <title>Muxplorer · Resolver CAPTCHA</title>
+    <title>Extensión de Muxplorer</title>
     <style>
       :root {
         color-scheme: dark;
@@ -60,10 +60,10 @@
         align-items: center;
       }
       li code,
-      input {
+      input:not([type]) {
         flex: 1;
       }
-      input {
+      input:not([type]) {
         background: #0d1018;
         border: 1px solid #2a3045;
         border-radius: 6px;
@@ -90,12 +90,15 @@
   </head>
   <body>
     <main>
-      <h1>Muxplorer · Resolver CAPTCHA</h1>
+      <h1>Extensión de Muxplorer</h1>
       <p>
-        Esta extensión permite resolver CAPTCHA de alojamientos dentro de Muxplorer y envía el
-        enlace final a su cola de descargas. Solo actúa en los servidores de Muxplorer que autorices
-        aquí.
+        Muestra los reCAPTCHA y hCaptcha de los alojamientos, recibe Click’n’Load y envía enlaces
+        con el menú contextual. Solo funciona con los servidores que autorices aquí.
       </p>
+      <section class="card ask" id="held" hidden>
+        <p>Click’n’Load sin confirmar: estas páginas enviaron enlaces sin que hicieras clic.</p>
+        <ul id="held-list"></ul>
+      </section>
       <section class="card ask" id="ask" hidden>
         <p>¿Autorizar este servidor como tu Muxplorer?</p>
         <code id="ask-origin"></code>
@@ -113,6 +116,16 @@
           <input id="origin" placeholder="http://192.168.1.10:30080" required />
           <button class="primary">Añadir</button>
         </form>
+      </section>
+      <section class="card">
+        <label class="row">
+          <input type="checkbox" id="cnl" />
+          Recibir Click’n’Load en Muxplorer
+        </label>
+        <p>
+          Si lo desactivas, Click’n’Load vuelve a llegar al JDownloader que tengas abierto en este
+          equipo.
+        </p>
       </section>
     </main>
     <script src="options.js"></script>

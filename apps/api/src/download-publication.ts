@@ -127,7 +127,7 @@ export class DownloadPublication {
   ): Promise<Publication> {
     const resource = task.resource;
     if (task.status !== 'done' || !resource?.files.length)
-      throw new PublicationError('Gopeed todavía no tiene un resultado verificable.');
+      throw new PublicationError('El motor todavía no tiene un resultado verificable.');
     const directory = !!resource.name;
     const { outputName: override, selectedFiles: selectFiles } = task;
     const name = safeName(override || resource.name || resource.files[0].name);
@@ -135,7 +135,7 @@ export class DownloadPublication {
     const indexes = selectFiles?.length ? selectFiles : resource.files.map((_, index) => index);
     for (const index of indexes) {
       const file = resource.files[index];
-      if (!file) throw new PublicationError('Gopeed indicó una selección de archivos inválida.');
+      if (!file) throw new PublicationError('El motor indicó una selección de archivos inválida.');
       const parent = relativePath(file.path);
       const leaf = safeName(directory ? file.name : name);
       const relative = [parent, leaf].filter(Boolean).join('/');
@@ -212,7 +212,7 @@ export class DownloadPublication {
     try {
       const before = await input.stat({ bigint: true });
       if (!before.isFile() || before.nlink !== 1n || before.size !== BigInt(size))
-        throw new PublicationError('El archivo de Gopeed no coincide con el resultado esperado.');
+        throw new PublicationError('El archivo descargado no coincide con el resultado esperado.');
       const output = path.join(target, outputName ?? part);
       await pipeline(
         createReadStream(fdPath(input.fd)),

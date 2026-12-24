@@ -18,6 +18,7 @@
     "format:check": "prettier --check .",
     "test:docker": "node tests/docker-smoke.mjs",
     "test:downloads": "node tests/downloads-docker.mjs",
+    "test:extension": "node tests/extension.mjs",
     "test:e2e": "playwright test",
     "test:acceptance": "node tests/docker-smoke.mjs --browser && node tests/downloads-docker.mjs --browser"
   },

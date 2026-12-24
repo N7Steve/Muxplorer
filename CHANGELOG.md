@@ -1,5 +1,17 @@
 # Cambios
 
+## 0.9.0
+
+- Descargas rehechas sobre el JDownloader 2 oficial, sin compilar ni modificar. Se instala con su propio instalador, vive en `/config/jd2` y actualiza solo sus conectores. Detecta, comprueba y descarga todos los enlaces web, incluido MEGA; Gopeed queda solo para los enlaces magnet. Se retiran los lectores de alojamientos propios de Muxplorer.
+- Corrige los enlaces que no se detectaban. El capturador cerraba la consulta con las primeras respuestas de JDownloader y perdía el resto; esos enlaces quedaban en su lista interna y se descartaban como duplicados en todos los intentos siguientes. Ahora espera al final real de cada captura y cada enlace pegado recibe siempre un resultado.
+- Se descarga exactamente el enlace capturado, sin volver a analizarlo.
+- Un alojamiento que bloquea la IP ya no detiene el resto de la cola (JDownloader esperaba a que se reiniciara el router).
+- Las descargas, las pausas y las cuentas sobreviven a fallos y reinicios de JDownloader, que se vigila y se recupera solo. Una descarga perdida por un fallo se vuelve a añadir.
+- Las cuentas muestran la respuesta real del alojamiento y no repiten el inicio de sesión en cada arranque. Real-Debrid y KatFile pasan a usuario y contraseña, y TeraBox a cookies, que es lo que admite JDownloader. Desaparece la cuenta por lote: JDownloader elige la adecuada.
+- Seguridad: Click’n’Load ya no ejecuta en el servidor el código que envía la página web.
+- Extensión 2.0: reCAPTCHA y hCaptcha, Click’n’Load y «Enviar a Muxplorer». Los enlaces se conservan hasta que Muxplorer los recibe, solo actúa en los orígenes autorizados y pide menos permisos. Se retiran Turnstile, CutCaptcha y la captura de enlaces finales en el navegador, que el motor oficial no admite.
+- MakeMKV 2.1.0, que corrige el cierre de la 2.0.0 al leer discos sin protección y el tratamiento de BD+. Sustituye a la 1.18.4, retirada de la web oficial.
+
 ## 0.8.0
 
 - Motor JDownloader 2 headless integrado: miles de conectores de alojamientos, desencriptadores de carpetas y acortadores, cuentas premium y Debrid de cualquier dominio soportado, contenedores `.dlc`/`.rsdf`/`.ccf` y Click'n'Load v2. Los CAPTCHA (imagen, clic, reCAPTCHA, hCaptcha, Turnstile y CutCaptcha) se resuelven dentro de Muxplorer o, si el sitio no se deja incrustar, en una pestaña.
